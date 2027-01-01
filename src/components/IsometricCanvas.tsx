@@ -3,6 +3,7 @@ import {
   Play,
   RotateCcw,
   Zap,
+  Database,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -15,7 +16,6 @@ import {
   PacketColor,
   SemanticTone,
 } from '../types/schema';
-import { explainComponent, generateCodeExample, geminiChat } from '../lib/gemini';
 
 const TONE_MAP: Record<SemanticTone, TonePalette> = {
   sage: {
@@ -84,12 +84,12 @@ interface TonePalette {
   boundaryStroke: string;
 }
 
-const PACKET_COLORS: Record<PacketColor, { dot: string; line: string; glow: string }> = {
-  green: { dot: '#1E6B43', line: '#2C8C59', glow: 'rgba(30, 107, 67, 0.4)' },
-  blue: { dot: '#2B5B84', line: '#3F79AA', glow: 'rgba(43, 91, 132, 0.4)' },
-  amber: { dot: '#B45309', line: '#D97706', glow: 'rgba(180, 83, 9, 0.4)' },
-  red: { dot: '#B91C1C', line: '#D13B3B', glow: 'rgba(185, 28, 28, 0.4)' },
-  purple: { dot: '#5B3A9B', line: '#7452B8', glow: 'rgba(91, 58, 155, 0.4)' },
+const PACKET_COLORS: Record<PacketColor, { dot: string; line: string }> = {
+  green: { dot: '#1E6B43', line: '#2C8C59' },
+  blue: { dot: '#2B5B84', line: '#3F79AA' },
+  amber: { dot: '#B45309', line: '#D97706' },
+  red: { dot: '#B91C1C', line: '#D13B3B' },
+  purple: { dot: '#5B3A9B', line: '#7452B8' },
 };
 
 // Inject animation CSS once
@@ -109,9 +109,6 @@ const ANIM_CSS = `
 @keyframes isoPacketFlow {
   0% { offset-distance: 0%; }
   100% { offset-distance: 100%; }
-}
-.animate-packet {
-  animation: isoPacketFlow 2s ease-in-out infinite;
 }
 @keyframes isoEdgeGlow {
   0%, 100% { stroke-opacity: 0.3; filter: blur(0px); }
@@ -136,6 +133,17 @@ const ANIM_CSS = `
 .iso-badge-bounce {
   animation: isoBadgeBounce 1.5s ease-in-out infinite;
 }
+.animate-packet {
+  animation: isoPacketFlow 2s ease-in-out infinite;
+}
+.edge-group:hover path {
+  stroke-opacity: 0.7 !important;
+  stroke-width: 3 !important;
+}
+.node-danger-pulse {
+  animation: isoNodePulseBad 2.2s ease-in-out infinite;
+  transform-origin: center;
+}
 `;
 
 const styleEl = document.createElement('style');
@@ -152,8 +160,7 @@ function renderIsoBox(
   ry: number,
   d: number,
   pal: TonePalette,
-  strokeWidth = 1.5,
-  inset = 0
+  strokeWidth = 1.5
 ) {
   const top = `${cx},${cy - ry} ${cx + rx},${cy} ${cx},${cy + ry} ${cx - rx},${cy}`;
   const left = `${cx - rx},${cy} ${cx},${cy + ry} ${cx},${cy + ry + d} ${cx - rx},${cy + d}`;
@@ -171,12 +178,11 @@ function renderIsoBox(
   );
 }
 
-function renderNodeGeometry(node: DiagramNode, pal: TonePalette, selected: boolean, flowing: boolean) {
+function renderNodeGeometry(node: DiagramNode, pal: TonePalette, selected: boolean) {
   const rx = node.w ? node.w / 2 : 52;
   const ry = Math.round(rx * 0.48);
   const d = node.h ?? 28;
   const strokeW = selected ? 2.6 : 1.5;
-  const flowGlow = flowing ? `filter: url(#flow-glow-${node.id});` : '';
 
   switch (node.shape) {
     case 'cylinder': {
@@ -185,7 +191,7 @@ function renderNodeGeometry(node: DiagramNode, pal: TonePalette, selected: boole
       const rCy = Math.round(rx * 0.34);
       const bodyPath = `M ${node.x - rx},${topY} L ${node.x - rx},${botY} A ${rx} ${rCy} 0 0 0 ${node.x + rx},${botY} L ${node.x + rx},${topY} Z`;
       return (
-        <g style={flowing ? { filter: 'url(#flow-glow)' } : {}}>
+        <g>
           <ellipse cx={node.x} cy={botY + 5} rx={rx * 0.94} ry={rCy * 0.92} fill="rgba(31, 36, 33, 0.09)" />
           <path d={bodyPath} fill={pal.left} stroke={pal.stroke} strokeWidth={strokeW} strokeLinejoin="round" />
           <path
@@ -220,7 +226,7 @@ function renderNodeGeometry(node: DiagramNode, pal: TonePalette, selected: boole
       const side1 = `${ptsTop[4].join(',')} ${ptsTop[3].join(',')} ${ptsTop[3][0]},${ptsTop[3][1] + d * 0.72} ${ptsTop[4][0]},${ptsTop[4][1] + d * 0.72}`;
       const side2 = `${ptsTop[3].join(',')} ${ptsTop[2].join(',')} ${ptsTop[2][0]},${ptsTop[2][1] + d * 0.72} ${ptsTop[3][0]},${ptsTop[3][1] + d * 0.72}`;
       return (
-        <g style={flowing ? { filter: 'url(#flow-glow)' } : {}}>
+        <g>
           <polygon
             points={ptsTop.map(([px, py]) => `${px},${py + d * 0.72 + 5}`).join(' ')}
             fill="rgba(31, 36, 33, 0.08)"
@@ -408,7 +414,6 @@ interface IsometricCanvasProps {
   onNodeClick?: (node: DiagramNode) => void;
   onEdgeClick?: (edge: DiagramEdge) => void;
   minHeightClass?: string;
-  onFlowComplete?: () => void;
 }
 
 export function IsometricCanvas({
@@ -419,17 +424,12 @@ export function IsometricCanvas({
   onNodeClick,
   onEdgeClick,
   minHeightClass = 'min-h-[380px]',
-  onFlowComplete,
 }: IsometricCanvasProps) {
   const [paused, setPaused] = useState(false);
   const [playKey, setPlayKey] = useState(0);
-  const [flowingNodes, setFlowingNodes] = useState<Set<string>>(new Set());
-  const [flowingEdges, setFlowingEdges] = useState<Set<string>>(new Set());
-  const [aiExplanation, setAiExplanation] = useState<{ nodeId: string; text: string; loading: boolean } | null>(null);
   const rawId = useId();
   const scopeId = rawId.replace(/:/g, '');
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const frameRef = useRef<number>(0);
 
   useEffect(() => {
     const svg = svgRef.current;
@@ -445,49 +445,6 @@ export function IsometricCanvas({
     }
   }, [paused, playKey, scene]);
 
-  // Simulate data flow - randomly activate nodes/edges to show flowing data
-  useEffect(() => {
-    if (paused || scene.edges.length === 0) return;
-
-    let interval: NodeJS.Timeout;
-    let activeEdgeIdx = 0;
-
-    const tick = () => {
-      if (paused) return;
-
-      // Pick a random edge to flow
-      const edge = scene.edges[activeEdgeIdx % scene.edges.length];
-      activeEdgeIdx++;
-
-      setFlowingEdges((prev) => {
-        const next = new Set(prev);
-        next.add(edge.id);
-        setTimeout(() => next.delete(edge.id), 1500);
-        return next;
-      });
-
-      // Activate connected nodes
-      setFlowingNodes((prev) => {
-        const next = new Set(prev);
-        next.add(edge.from);
-        next.add(edge.to);
-        setTimeout(() => {
-          next.delete(edge.from);
-          next.delete(edge.to);
-        }, 1500);
-        return next;
-      });
-
-      frameRef.current = requestAnimationFrame(tick);
-    };
-
-    tick();
-
-    return () => {
-      if (frameRef.current) cancelAnimationFrame(frameRef.current);
-    };
-  }, [paused, scene.edges, scene.nodes.length]);
-
   const nodeMap = useMemo(() => {
     const map = new Map<string, DiagramNode>();
     scene.nodes.forEach((n) => map.set(n.id, n));
@@ -500,33 +457,19 @@ export function IsometricCanvas({
     scene.edges.forEach((e) => seen.add(e.color));
     return Array.from(seen).map((color) => ({
       color,
-      label: PACKET_COLORS[color].dot ? PACKET_COLORS[color as PacketColor].dot : '#1E6B43',
+      label: PACKET_COLORS[color].dot ? PACKET_COLORS[color].dot : '#1E6B43',
       ...(PACKET_COLORS[color as PacketColor] ?? { dot: '#1E6B43', line: '#2C8C59', defaultLabel: 'Flow' }),
     }));
   }, [scene.edges, scene.legend]);
 
   const viewBox = scene.viewBox ?? '0 0 920 480';
 
-  const handleAiExplain = async (node: DiagramNode) => {
-    setAiExplanation({ nodeId: node.id, text: '', loading: true });
-    try {
-      const context = `This is part of a data engineering architecture diagram. Node: ${node.label}. Sub: ${node.sublabel ?? ''}. Tone: ${node.tone}.`;
-      const text = await explainComponent(node.label, node.definition ?? node.details?.role, context);
-      setAiExplanation({ nodeId: node.id, text, loading: false });
-    } catch {
-      setAiExplanation({ nodeId: node.id, text: 'AI explanation unavailable.', loading: false });
-    }
-  };
-
-  const handleGenerateCode = async (node: DiagramNode) => {
-    setAiExplanation({ nodeId: node.id, text: '', loading: true });
-    try {
-      const code = await generateCodeExample(node.label, 'python');
-      setAiExplanation({ nodeId: node.id, text: `\`\`\`python\n${code}\n\`\`\``, loading: false });
-    } catch {
-      setAiExplanation({ nodeId: node.id, text: 'Code generation unavailable.', loading: false });
-    }
-  };
+  const handleNodeClick = useCallback(
+    (node: DiagramNode) => {
+      onNodeClick?.(node);
+    },
+    [onNodeClick]
+  );
 
   return (
     <div
@@ -627,7 +570,6 @@ export function IsometricCanvas({
             const col = PACKET_COLORS[edge.color];
             const pathId = `edge-path-${scopeId}-${playKey}-${edge.id}`;
             const packetCount = Math.max(edge.packets ?? 2, 1);
-            const isFlowing = flowingEdges.has(edge.id);
             const speedClass =
               edge.speed === 'fast' ? 'edge-flow-fast' : edge.speed === 'slow' ? 'edge-flow-slow' : 'edge-flow';
             const durSec = edge.speed === 'fast' ? 1.2 : edge.speed === 'slow' ? 3.5 : 2.2;
@@ -639,7 +581,7 @@ export function IsometricCanvas({
             return (
               <g
                 key={edge.id}
-                className={`edge-group ${clickable ? 'cursor-pointer' : ''} ${isFlowing ? 'iso-edge-flow' : ''}`}
+                className={`edge-group ${clickable ? 'cursor-pointer' : ''}`}
                 onClick={clickable && onEdgeClick ? () => onEdgeClick(edge) : undefined}
                 role={clickable ? 'button' : undefined}
                 tabIndex={clickable ? 0 : undefined}
@@ -683,7 +625,7 @@ export function IsometricCanvas({
                     fill={col.dot}
                     stroke="#FAF8F3"
                     strokeWidth={1.2}
-                    className={`animate-packet ${isFlowing ? 'iso-pulse-good' : ''}`}
+                    className="animate-packet"
                   >
                     <animateMotion
                       dur={`${durSec}s`}
@@ -733,16 +675,15 @@ export function IsometricCanvas({
             const badgeText = node.badge ?? '';
             const badgeW = Math.max(54, badgeText.length * 6.3 + 14);
             const labelOffsetY = node.shape === 'cylinder' ? -6 : node.shape === 'stack' ? -6 : 0;
-            const isFlowing = flowingNodes.has(node.id);
             const animDelay = (nIdx * 0.08).toFixed(2);
 
             return (
               <g
                 key={node.id}
                 opacity={node.dimmed ? 0.4 : 1}
-                className={`iso-enter ${node.pulse ? 'iso-pulse-bad' : ''} ${isFlowing ? 'iso-pulse-good' : ''} ${
-                  paused ? 'paused' : ''
-                } ${inspectable ? 'cursor-pointer' : ''}`}
+                className={`iso-enter ${node.pulse ? 'iso-pulse-bad' : ''} ${paused ? 'paused' : ''} ${
+                  inspectable ? 'cursor-pointer' : ''
+                }`}
                 style={{
                   animationDelay: `${animDelay}s`,
                   animationDuration: '0.7s',
@@ -751,8 +692,7 @@ export function IsometricCanvas({
                 onClick={
                   inspectable && (onNodeClick || node.details || node.definition || node.codeExamples)
                     ? () => {
-                        onNodeClick?.(node);
-                        handleAiExplain(node);
+                        handleNodeClick(node);
                       }
                     : undefined
                 }
@@ -783,7 +723,7 @@ export function IsometricCanvas({
                 )}
 
                 <g id={`node-geom-${node.id}`}>
-                  {renderNodeGeometry(node, pal, isSelected, isFlowing)}
+                  {renderNodeGeometry(node, pal, isSelected)}
                 </g>
 
                 <text
@@ -854,40 +794,6 @@ export function IsometricCanvas({
               <span>{item.label}</span>
             </div>
           ))}
-        </div>
-      )}
-
-      {/* AI Explanation Toast */}
-      {aiExplanation && (
-        <div
-          className={`absolute bottom-6 left-6 z-50 w-[340px] rounded-xl border-[1.5px] shadow-2xl ${
-            aiExplanation.loading ? 'border-[#B45309] bg-[#FBE8C8]/95' : 'border-[#1E6B43] bg-[#D9EFE0]/95'
-          }`}
-        >
-          <div className="p-4 space-y-2">
-            <div className="flex items-center gap-2">
-              <div className={`w-2 h-2 rounded-full ${aiExplanation.loading ? 'bg-[#B45309] animate-pulse' : 'bg-[#1E6B43]'}`} />
-              <span className={`font-mono text-[10px] font-semibold uppercase tracking-wider ${
-                aiExplanation.loading ? 'text-[#B45309]' : 'text-[#1E6B43]'
-              }`}>
-                {aiExplanation.loading ? 'AI Thinking…' : 'AI Explanation'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setAiExplanation(null)}
-                className="p-1 rounded hover:bg-[#FFFFFF]/40 text-[#525954] cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-            {aiExplanation.loading ? (
-              <div className="h-4 w-full rounded bg-[#FFFFFF]/60 animate-pulse" />
-            ) : (
-              <div className="text-[12px] leading-relaxed text-[#1F2421] whitespace-pre-wrap break-words">
-                {aiExplanation.text}
-              </div>
-            )}
-          </div>
         </div>
       )}
     </div>
