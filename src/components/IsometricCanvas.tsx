@@ -2,9 +2,10 @@ import {
   Pause,
   Play,
   RotateCcw,
-  Zap,
-  Database,
   X,
+  Zap,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
@@ -84,72 +85,40 @@ interface TonePalette {
   boundaryStroke: string;
 }
 
-const PACKET_COLORS: Record<PacketColor, { dot: string; line: string }> = {
-  green: { dot: '#1E6B43', line: '#2C8C59' },
-  blue: { dot: '#2B5B84', line: '#3F79AA' },
-  amber: { dot: '#B45309', line: '#D97706' },
-  red: { dot: '#B91C1C', line: '#D13B3B' },
-  purple: { dot: '#5B3A9B', line: '#7452B8' },
+const PACKET_COLORS: Record<PacketColor, { dot: string; line: string; defaultLabel: string }> = {
+  green: { dot: '#1E6B43', line: '#2C8C59', defaultLabel: 'Verified / Optimized' },
+  blue: { dot: '#2B5B84', line: '#3F79AA', defaultLabel: 'Data flow' },
+  amber: { dot: '#B45309', line: '#D97706', defaultLabel: 'Shuffle / Warning' },
+  red: { dot: '#B91C1C', line: '#D13B3B', defaultLabel: 'Bottleneck / Error' },
+  purple: { dot: '#5B3A9B', line: '#7452B8', defaultLabel: 'Governance / Metadata' },
 };
 
-// Inject animation CSS once
+// Inject SVG-safe animation CSS once in the browser
 const ANIM_CSS = `
 @keyframes isoNodeEnter {
-  0% { opacity: 0; transform: translateY(20px) scale(0.85); }
-  100% { opacity: 1; transform: translateY(0) scale(1); }
+  0% { opacity: 0; transform: translateY(10px); }
+  100% { opacity: 1; transform: translateY(0); }
 }
-@keyframes isoNodePulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(30, 107, 67, 0.5); }
-  50% { box-shadow: 0 0 0 14px rgba(30, 107, 67, 0); }
-}
-@keyframes isoNodePulseBad {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(185, 28, 28, 0.6); }
-  50% { box-shadow: 0 0 0 16px rgba(185, 28, 28, 0); }
-}
-@keyframes isoPacketFlow {
-  0% { offset-distance: 0%; }
-  100% { offset-distance: 100%; }
-}
-@keyframes isoEdgeGlow {
-  0%, 100% { stroke-opacity: 0.3; filter: blur(0px); }
-  50% { stroke-opacity: 0.8; filter: blur(1.5px); }
-}
-@keyframes isoBadgeBounce {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.15); }
+@keyframes isoDangerStroke {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.72; }
 }
 .iso-enter {
-  animation: isoNodeEnter 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-.iso-pulse-good {
-  animation: isoNodePulse 2.5s ease-in-out infinite;
+  animation: isoNodeEnter 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .iso-pulse-bad {
-  animation: isoNodePulseBad 2s ease-in-out infinite;
+  animation: isoDangerStroke 1.6s ease-in-out infinite;
 }
-.iso-edge-flow {
-  animation: isoEdgeGlow 2s ease-in-out infinite;
-}
-.iso-badge-bounce {
-  animation: isoBadgeBounce 1.5s ease-in-out infinite;
-}
-.animate-packet {
-  animation: isoPacketFlow 2s ease-in-out infinite;
-}
-.edge-group:hover path {
-  stroke-opacity: 0.7 !important;
+.edge-group:hover .edge-base-path {
+  stroke-opacity: 0.65 !important;
   stroke-width: 3 !important;
-}
-.node-danger-pulse {
-  animation: isoNodePulseBad 2.2s ease-in-out infinite;
-  transform-origin: center;
 }
 `;
 
-const styleEl = document.createElement('style');
-styleEl.id = 'iso-anim-css';
-styleEl.textContent = ANIM_CSS;
 if (typeof document !== 'undefined' && !document.getElementById('iso-anim-css')) {
+  const styleEl = document.createElement('style');
+  styleEl.id = 'iso-anim-css';
+  styleEl.textContent = ANIM_CSS;
   document.head?.appendChild(styleEl);
 }
 
@@ -427,9 +396,19 @@ export function IsometricCanvas({
 }: IsometricCanvasProps) {
   const [paused, setPaused] = useState(false);
   const [playKey, setPlayKey] = useState(0);
+  const [speedMultiplier, setSpeedMultiplier] = useState<0.5 | 1 | 2>(1);
+  const [zoom, setZoom] = useState<number>(1);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [selectedEdge, setSelectedEdge] = useState<DiagramEdge | null>(null);
   const rawId = useId();
   const scopeId = rawId.replace(/:/g, '');
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    setSelectedEdge(null);
+    setHoveredNodeId(null);
+    setZoom(1);
+  }, [scene]);
 
   useEffect(() => {
     const svg = svgRef.current;
@@ -445,11 +424,48 @@ export function IsometricCanvas({
     }
   }, [paused, playKey, scene]);
 
+  // Keyboard shortcuts: R to replay, Space to pause/resume, Escape closes edge card
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedEdge(null);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        setPaused(false);
+        setPlayKey((k) => k + 1);
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        setPaused((p) => !p);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const nodeMap = useMemo(() => {
     const map = new Map<string, DiagramNode>();
     scene.nodes.forEach((n) => map.set(n.id, n));
     return map;
   }, [scene.nodes]);
+
+  const activeFocusId = hoveredNodeId ?? selectedNodeId ?? null;
+  const connectedNodeIds = useMemo(() => {
+    if (!activeFocusId) return null;
+    const set = new Set<string>([activeFocusId]);
+    scene.edges.forEach((e) => {
+      if (e.from === activeFocusId) set.add(e.to);
+      if (e.to === activeFocusId) set.add(e.from);
+    });
+    return set;
+  }, [activeFocusId, scene.edges]);
 
   const activeLegend = useMemo(() => {
     if (scene.legend && scene.legend.length > 0) return scene.legend;
@@ -457,8 +473,7 @@ export function IsometricCanvas({
     scene.edges.forEach((e) => seen.add(e.color));
     return Array.from(seen).map((color) => ({
       color,
-      label: PACKET_COLORS[color].dot ? PACKET_COLORS[color].dot : '#1E6B43',
-      ...(PACKET_COLORS[color as PacketColor] ?? { dot: '#1E6B43', line: '#2C8C59', defaultLabel: 'Flow' }),
+      label: PACKET_COLORS[color]?.defaultLabel ?? 'Flow',
     }));
   }, [scene.edges, scene.legend]);
 
@@ -473,60 +488,81 @@ export function IsometricCanvas({
 
   return (
     <div
-      className={`relative w-full overflow-hidden rounded-xl border-[2px] border-[#1F2421] bg-[#FFFFFF] ${minHeightClass} flex flex-col shadow-[0_8px_24px_rgba(31,36,33,0.12)]`}
+      className={`relative w-full overflow-hidden rounded-xl border-[1.5px] border-[#1F2421] blueprint-grid ${minHeightClass} flex flex-col shadow-[0_6px_18px_rgba(31,36,33,0.08)]`}
     >
-      {/* Flow glow filter defs */}
-      <defs>
-        <filter id="flow-glow" x="-50%" y="-50%" width="200%" height="200%">
-          <feGaussianBlur stdDeviation="3" result="blur" />
-          <feComposite in="SourceGraphic" in2="blur" operator="over" />
-        </filter>
-        {(['green', 'blue', 'amber', 'red', 'purple'] as PacketColor[]).map((c) => (
-          <marker
-            key={c}
-            id={`arrow-${scopeId}-${c}`}
-            viewBox="0 0 10 10"
-            refX="8"
-            refY="5"
-            markerWidth="5"
-            markerHeight="5"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill={PACKET_COLORS[c].line} />
-          </marker>
-        ))}
-        {(['green', 'blue', 'amber', 'red', 'purple'] as PacketColor[]).map((c) => (
-          <linearGradient
-            key={`grad-${c}`}
-            id={`grad-${scopeId}-${c}`}
-            x1="0%" y1="0%" x2="100%" y2="0%"
-          >
-            <stop offset="0%" stopColor={PACKET_COLORS[c].dot} stopOpacity="0.95" />
-            <stop offset="50%" stopColor={PACKET_COLORS[c].line} stopOpacity="0.6" />
-            <stop offset="100%" stopColor={PACKET_COLORS[c].dot} stopOpacity="0.95" />
-          </linearGradient>
-        ))}
-      </defs>
-
       {/* Top controls */}
       <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5">
         {interactiveHint && (
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#FFFFFF]/95 border border-[#1F2421] text-[11px] font-mono font-medium text-[#1F2421] shadow-sm">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#FFFFFF]/95 border border-[#1F2421]/35 text-[11px] font-mono font-medium text-[#1F2421] shadow-sm">
             <Zap className="w-3 h-3 text-[#B45309]" />
-            {interactiveHint}
+            <span>{interactiveHint}</span>
           </div>
         )}
       </div>
 
-      <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
+      <div className="absolute top-3 right-3 z-20 flex flex-wrap items-center justify-end gap-1.5">
+        <div
+          className="hidden sm:inline-flex items-center rounded-md border-[1.5px] border-[#1F2421] bg-[#FFFFFF] overflow-hidden shadow-sm"
+          role="group"
+          aria-label="Animation speed"
+        >
+          {([0.5, 1, 2] as const).map((sp) => (
+            <button
+              key={sp}
+              type="button"
+              onClick={() => {
+                setSpeedMultiplier(sp);
+                setPlayKey((k) => k + 1);
+              }}
+              className={`px-2 py-1 text-[10.5px] font-mono font-semibold cursor-pointer transition-colors ${
+                speedMultiplier === sp
+                  ? 'bg-[#1F2421] text-[#FAF8F3]'
+                  : 'text-[#525954] hover:bg-[#F3EFE6] hover:text-[#1F2421]'
+              }`}
+              title={`Animation speed ${sp}×`}
+            >
+              {sp}×
+            </button>
+          ))}
+        </div>
+
+        <div className="hidden md:inline-flex items-center rounded-md border-[1.5px] border-[#1F2421] bg-[#FFFFFF] overflow-hidden shadow-sm">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(0.8, Number((z - 0.15).toFixed(2))))}
+            className="p-1.5 text-[#525954] hover:bg-[#F3EFE6] hover:text-[#1F2421] cursor-pointer"
+            title="Zoom out"
+            aria-label="Zoom out diagram"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(1)}
+            className="px-1.5 py-1 font-mono text-[10px] font-semibold text-[#1F2421] hover:bg-[#F3EFE6] cursor-pointer min-w-[38px]"
+            title="Reset zoom"
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.15).toFixed(2))))}
+            className="p-1.5 text-[#525954] hover:bg-[#F3EFE6] hover:text-[#1F2421] cursor-pointer"
+            title="Zoom in"
+            aria-label="Zoom in diagram"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
         <button
           type="button"
           onClick={() => {
             setPaused(false);
             setPlayKey((k) => k + 1);
           }}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#FFFFFF] hover:bg-[#F3EFE6] border-[1.5px] border-[#1F2421] text-[11px] font-mono font-medium text-[#1F2421] transition-colors cursor-pointer shadow-sm whitespace-nowrap shrink-0"
-          title="Replay animation"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#FFFFFF] hover:bg-[#F3EFE6] border-[1.5px] border-[#1F2421] text-[11px] font-mono font-medium text-[#1F2421] transition-colors cursor-pointer shadow-sm whitespace-nowrap shrink-0"
+          title="Replay animation (R)"
         >
           <RotateCcw className="w-3.5 h-3.5" />
           <span>Replay</span>
@@ -534,12 +570,12 @@ export function IsometricCanvas({
         <button
           type="button"
           onClick={() => setPaused((p) => !p)}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border-[1.5px] border-[#1F2421] text-[11px] font-mono font-medium transition-colors cursor-pointer shadow-sm whitespace-nowrap shrink-0 ${
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border-[1.5px] border-[#1F2421] text-[11px] font-mono font-medium transition-colors cursor-pointer shadow-sm whitespace-nowrap shrink-0 ${
             paused
               ? 'bg-[#D9EFE0] text-[#1E6B43]'
               : 'bg-[#FFFFFF] hover:bg-[#F3EFE6] text-[#1F2421]'
           }`}
-          title={paused ? 'Resume animation' : 'Pause animation'}
+          title={paused ? 'Resume animation (Space)' : 'Pause animation (Space)'}
         >
           {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
           <span>{paused ? 'Play' : 'Pause'}</span>
@@ -547,16 +583,55 @@ export function IsometricCanvas({
       </div>
 
       {/* Main SVG Viewport */}
-      <div className="flex-1 flex items-center justify-center p-2 sm:p-3">
+      <div className="flex-1 flex items-center justify-center p-2 sm:p-3 pt-12 overflow-auto">
         <svg
           ref={svgRef}
           key={playKey}
           viewBox={viewBox}
           preserveAspectRatio="xMidYMid meet"
-          className="w-full h-full max-h-[600px] select-none"
+          style={{
+            transform: zoom === 1 ? undefined : `scale(${zoom})`,
+            transformOrigin: 'center center',
+            transition: 'transform 160ms ease-out',
+          }}
+          className="w-full h-full max-h-[560px] select-none"
           role="img"
           aria-label="Interactive animated data engineering architecture diagram"
         >
+          {/* SVG defs MUST live inside <svg> so arrowheads, gradients, and filters work */}
+          <defs>
+            <filter id={`flow-glow-${scopeId}`} x="-40%" y="-40%" width="180%" height="180%">
+              <feDropShadow dx="0" dy="2" stdDeviation="3" floodColor="#1E6B43" floodOpacity="0.35" />
+            </filter>
+            {(['green', 'blue', 'amber', 'red', 'purple'] as PacketColor[]).map((c) => (
+              <marker
+                key={c}
+                id={`arrow-${scopeId}-${c}`}
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="5.5"
+                markerHeight="5.5"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill={PACKET_COLORS[c].line} />
+              </marker>
+            ))}
+            {(['green', 'blue', 'amber', 'red', 'purple'] as PacketColor[]).map((c) => (
+              <linearGradient
+                key={`grad-${c}`}
+                id={`grad-${scopeId}-${c}`}
+                x1="0%"
+                y1="0%"
+                x2="100%"
+                y2="0%"
+              >
+                <stop offset="0%" stopColor={PACKET_COLORS[c].dot} stopOpacity="0.9" />
+                <stop offset="50%" stopColor={PACKET_COLORS[c].line} stopOpacity="0.65" />
+                <stop offset="100%" stopColor={PACKET_COLORS[c].dot} stopOpacity="0.9" />
+              </linearGradient>
+            ))}
+          </defs>
           {/* 1. Boundaries */}
           {scene.boundaries?.map(renderBoundary)}
 
@@ -572,32 +647,37 @@ export function IsometricCanvas({
             const packetCount = Math.max(edge.packets ?? 2, 1);
             const speedClass =
               edge.speed === 'fast' ? 'edge-flow-fast' : edge.speed === 'slow' ? 'edge-flow-slow' : 'edge-flow';
-            const durSec = edge.speed === 'fast' ? 1.2 : edge.speed === 'slow' ? 3.5 : 2.2;
+            const baseDur = edge.speed === 'fast' ? 1.2 : edge.speed === 'slow' ? 3.5 : 2.2;
+            const durSec = Number((baseDur / speedMultiplier).toFixed(2));
+            const isConnectedEdge = !activeFocusId || edge.from === activeFocusId || edge.to === activeFocusId;
+            const edgeOpacity = selectedEdge?.id === edge.id ? 1 : isConnectedEdge ? 1 : 0.2;
 
             const midX = (fromNode.x + toNode.x) / 2;
             const midY = (fromNode.y + toNode.y) / 2 - (edge.curveOffset ? edge.curveOffset * 0.45 : 10);
-            const clickable = Boolean(edge.definition || edge.volumeNote || onEdgeClick);
 
             return (
               <g
                 key={edge.id}
-                className={`edge-group ${clickable ? 'cursor-pointer' : ''}`}
-                onClick={clickable && onEdgeClick ? () => onEdgeClick(edge) : undefined}
-                role={clickable ? 'button' : undefined}
-                tabIndex={clickable ? 0 : undefined}
-                onMouseEnter={() => {
-                  if (clickable) {
-                    const el = document.getElementById(pathId);
-                    if (el) el.setAttribute('stroke-width', '3');
-                  }
+                opacity={edgeOpacity}
+                style={{ transition: 'opacity 180ms ease' }}
+                className="edge-group cursor-pointer"
+                onClick={() => {
+                  setSelectedEdge((prev) => (prev?.id === edge.id ? null : edge));
+                  onEdgeClick?.(edge);
                 }}
-                onMouseLeave={() => {
-                  if (clickable) {
-                    const el = document.getElementById(pathId);
-                    if (el) el.setAttribute('stroke-width', edge.color === 'red' ? '2.1' : '1.75');
+                role="button"
+                tabIndex={0}
+                aria-label={`Inspect data flow from ${fromNode.label} to ${toNode.label}`}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedEdge((prev) => (prev?.id === edge.id ? null : edge));
+                    onEdgeClick?.(edge);
                   }
                 }}
               >
+                {/* Wider invisible hit target for easy arrow clicking */}
+                <path d={pathD} fill="none" stroke="transparent" strokeWidth={14} />
                 {/* Base path (subtle) */}
                 <path
                   id={pathId}
@@ -605,7 +685,8 @@ export function IsometricCanvas({
                   fill="none"
                   stroke={col.line}
                   strokeWidth={edge.color === 'red' ? 2.1 : 1.75}
-                  strokeOpacity={0.25}
+                  strokeOpacity={0.22}
+                  className="edge-base-path"
                 />
                 {/* Animated flow path */}
                 <path
@@ -615,17 +696,16 @@ export function IsometricCanvas({
                   strokeWidth={edge.color === 'red' ? 2.1 : 1.75}
                   strokeDasharray={edge.dashed ? '5 6' : '7 9'}
                   markerEnd={`url(#arrow-${scopeId}-${edge.color})`}
-                  className={`${speedClass} ${paused ? 'paused' : ''}`}
+                  className={`${speedClass} ${paused ? 'edge-paused' : ''}`}
                 />
                 {/* Flowing packets along path */}
                 {Array.from({ length: packetCount }).map((_, idx) => (
                   <circle
                     key={idx}
-                    r={edge.color === 'red' ? 4.5 : 4}
+                    r={edge.color === 'red' ? 4.2 : 3.8}
                     fill={col.dot}
                     stroke="#FAF8F3"
                     strokeWidth={1.2}
-                    className="animate-packet"
                   >
                     <animateMotion
                       dur={`${durSec}s`}
@@ -638,17 +718,22 @@ export function IsometricCanvas({
                   </circle>
                 ))}
                 {edge.label && (
-                  <g className="pointer-events-none iso-enter" style={{ animationDelay: '0.2s' }}>
-                    <rect
-                      x={midX - Math.max(30, edge.label.length * 3.5 + 8)}
-                      y={midY - 9}
-                      width={Math.max(60, edge.label.length * 7 + 16)}
-                      height={17}
-                      rx={4}
-                      fill="#FAF8F3"
-                      stroke="#E2DBD0"
-                      strokeWidth={1}
-                    />
+                  <g className="pointer-events-none iso-enter" style={{ animationDelay: '0.15s' }}>
+                    {(() => {
+                      const lblW = Math.max(54, edge.label.length * 6.2 + 16);
+                      return (
+                        <rect
+                          x={midX - lblW / 2}
+                          y={midY - 9}
+                          width={lblW}
+                          height={17}
+                          rx={4}
+                          fill="#FAF8F3"
+                          stroke="#D6CFC1"
+                          strokeWidth={1}
+                        />
+                      );
+                    })()}
                     <text
                       x={midX}
                       y={midY + 3}
@@ -677,31 +762,47 @@ export function IsometricCanvas({
             const labelOffsetY = node.shape === 'cylinder' ? -6 : node.shape === 'stack' ? -6 : 0;
             const animDelay = (nIdx * 0.08).toFixed(2);
 
+            const isFocused = !connectedNodeIds || connectedNodeIds.has(node.id);
+            const nodeOpacity = node.dimmed ? 0.35 : isFocused ? 1 : 0.38;
+
             return (
               <g
                 key={node.id}
-                opacity={node.dimmed ? 0.4 : 1}
-                className={`iso-enter ${node.pulse ? 'iso-pulse-bad' : ''} ${paused ? 'paused' : ''} ${
-                  inspectable ? 'cursor-pointer' : ''
+                opacity={nodeOpacity}
+                className={`iso-enter ${node.pulse ? 'iso-pulse-bad' : ''} ${paused ? 'node-paused' : ''} ${
+                  inspectable ? 'cursor-pointer focus:outline-none' : ''
                 }`}
                 style={{
                   animationDelay: `${animDelay}s`,
-                  animationDuration: '0.7s',
-                  animationFillMode: 'both',
+                  transition: 'opacity 180ms ease',
                 }}
                 onClick={
                   inspectable && (onNodeClick || node.details || node.definition || node.codeExamples)
                     ? () => {
+                        setSelectedEdge(null);
                         handleNodeClick(node);
                       }
                     : undefined
                 }
+                onKeyDown={
+                  inspectable && onNodeClick
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedEdge(null);
+                          handleNodeClick(node);
+                        }
+                      }
+                    : undefined
+                }
                 onMouseEnter={() => {
-                  const el = document.getElementById(`node-geom-${node.id}`);
-                  if (el) el.setAttribute('filter', 'url(#flow-glow)');
+                  setHoveredNodeId(node.id);
+                  const el = document.getElementById(`node-geom-${scopeId}-${node.id}`);
+                  if (el) el.setAttribute('filter', `url(#flow-glow-${scopeId})`);
                 }}
                 onMouseLeave={() => {
-                  const el = document.getElementById(`node-geom-${node.id}`);
+                  setHoveredNodeId(null);
+                  const el = document.getElementById(`node-geom-${scopeId}-${node.id}`);
                   if (el) el.removeAttribute('filter');
                 }}
                 role={inspectable ? 'button' : undefined}
@@ -712,17 +813,16 @@ export function IsometricCanvas({
                   <ellipse
                     cx={node.x}
                     cy={node.y + (node.h ?? 28) * 0.65}
-                    rx={(node.w ? node.w / 2 : 52) + 14}
-                    ry={ry + 10}
+                    rx={(node.w ? node.w / 2 : 52) + 12}
+                    ry={ry + 9}
                     fill="none"
                     stroke="#1E6B43"
-                    strokeWidth={2.5}
-                    strokeDasharray="6 5"
-                    className="iso-badge-bounce"
+                    strokeWidth={2.2}
+                    strokeDasharray="6 4"
                   />
                 )}
 
-                <g id={`node-geom-${node.id}`}>
+                <g id={`node-geom-${scopeId}-${node.id}`}>
                   {renderNodeGeometry(node, pal, isSelected)}
                 </g>
 
@@ -778,6 +878,44 @@ export function IsometricCanvas({
           {scene.callouts?.map(renderCallout)}
         </svg>
       </div>
+
+      {/* Floating edge inspector card when clicking an arrow */}
+      {selectedEdge && (() => {
+        const fromN = nodeMap.get(selectedEdge.from);
+        const toN = nodeMap.get(selectedEdge.to);
+        if (!fromN || !toN) return null;
+        return (
+          <div className="mx-3 mb-2 rounded-lg border-[1.5px] border-[#1F2421] bg-[#FFFFFF] p-3 shadow-md flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] font-semibold">
+                <span className="px-1.5 py-0.5 rounded bg-[#F3EFE6] text-[#1F2421]">{fromN.label}</span>
+                <span className="text-[#1E6B43]">→</span>
+                <span className="px-1.5 py-0.5 rounded bg-[#D9EFE0] text-[#1E6B43]">{toN.label}</span>
+                {selectedEdge.label && (
+                  <span className="text-[#5B3A9B]">· {selectedEdge.label}</span>
+                )}
+              </div>
+              <p className="text-[12px] text-[#2F3531] leading-snug">
+                {selectedEdge.definition ??
+                  `Data packets travel from ${fromN.label} to ${toN.label}${
+                    selectedEdge.label ? ` carrying "${selectedEdge.label}"` : ''
+                  }. Click either node to inspect its full beginner guide, code, and trade-offs.`}
+              </p>
+              {selectedEdge.volumeNote && (
+                <div className="font-mono text-[10.5px] text-[#B45309]">Volume: {selectedEdge.volumeNote}</div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedEdge(null)}
+              className="p-1 rounded hover:bg-[#F3EFE6] text-[#525954] cursor-pointer shrink-0"
+              aria-label="Close flow detail"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Legend */}
       {activeLegend.length > 0 && (

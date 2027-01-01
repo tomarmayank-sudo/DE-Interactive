@@ -13,6 +13,7 @@ interface BlueprintsViewProps {
   onSelectStage: (stageIdx: number) => void;
   onJumpToLesson: (lessonId: string, stepIndex: number) => void;
   onSelectDrill?: (drillId: string) => void;
+  onAskAI?: (prompt: string) => void;
 }
 
 export function BlueprintsView({
@@ -22,12 +23,11 @@ export function BlueprintsView({
   onSelectStage,
   onJumpToLesson,
   onSelectDrill,
+  onAskAI,
 }: BlueprintsViewProps) {
-  const [selectedNode, setSelectedNode] = useState<DiagramNode | null>(null);
   const [inspectedNode, setInspectedNode] = useState<DiagramNode | null>(null);
 
   useEffect(() => {
-    setSelectedNode(null);
     setInspectedNode(null);
   }, [selectedBlueprintId, stageIndex]);
 
@@ -56,7 +56,7 @@ export function BlueprintsView({
               key={bp.id}
               type="button"
               onClick={() => {
-                setSelectedNode(null);
+                setInspectedNode(null);
                 onSelectBlueprint(bp.id, 0);
               }}
               className={`group text-left p-5 rounded-xl border-[1.5px] transition-all cursor-pointer flex flex-col justify-between gap-4 ${
@@ -223,7 +223,7 @@ export function BlueprintsView({
                 type="button"
                 disabled={safeIdx === 0}
                 onClick={() => {
-                  setSelectedNode(null);
+                  setInspectedNode(null);
                   onSelectStage(safeIdx - 1);
                 }}
                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border-[1.5px] border-[#1F2421] bg-[#FAF8F3] hover:bg-[#F3EFE6] disabled:opacity-40 text-[12px] font-medium cursor-pointer"
@@ -235,7 +235,7 @@ export function BlueprintsView({
                 type="button"
                 disabled={safeIdx === blueprint.stages.length - 1}
                 onClick={() => {
-                  setSelectedNode(null);
+                  setInspectedNode(null);
                   onSelectStage(safeIdx + 1);
                 }}
                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border-[1.5px] border-[#1F2421] bg-[#D9EFE0] hover:bg-[#C6E7D1] disabled:opacity-40 text-[12px] font-semibold text-[#1E6B43] cursor-pointer"
@@ -257,7 +257,7 @@ export function BlueprintsView({
             step={1}
             value={safeIdx}
             onChange={(e) => {
-              setSelectedNode(null);
+              setInspectedNode(null);
               onSelectStage(Number(e.target.value));
             }}
             aria-label="Blueprint scale stage"
@@ -270,7 +270,7 @@ export function BlueprintsView({
                 key={st.stageNumber}
                 type="button"
                 onClick={() => {
-                  setSelectedNode(null);
+                  setInspectedNode(null);
                   onSelectStage(idx);
                 }}
                 className={`py-1.5 px-2 rounded-md text-center font-mono text-[10.5px] border transition-colors cursor-pointer truncate ${
@@ -288,47 +288,6 @@ export function BlueprintsView({
 
       {/* Right Stage Narrative Panel */}
       <aside className="w-full xl:w-[372px] shrink-0 border-t xl:border-t-0 xl:border-l border-[#E2DBD0] bg-[#FAF8F3] p-5 flex flex-col gap-5 xl:max-h-[calc(100vh-56px)] xl:sticky xl:top-14 xl:overflow-y-auto">
-        {selectedNode && selectedNode.details && (
-          <div className="rounded-lg border-[1.5px] border-[#2B5B84] bg-[#D8E8F8]/55 p-3.5 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[#2B5B84]">
-                Selected Component
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedNode(null)}
-                className="font-mono text-[10.5px] text-[#525954] hover:text-[#1F2421] cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-            <div className="font-display text-[16px] font-bold text-[#1F2421]">
-              {selectedNode.label}
-            </div>
-            <p className="text-[12.5px] text-[#1F2421] leading-relaxed">{selectedNode.details.role}</p>
-            {selectedNode.details.specs && (
-              <div className="font-mono text-[11px] text-[#2B5B84]">{selectedNode.details.specs}</div>
-            )}
-            {selectedNode.details.costNote && (
-              <div className="font-mono text-[10.5px] font-semibold text-[#B45309]">
-                Est. {selectedNode.details.costNote}
-              </div>
-            )}
-            {selectedNode.details.learnRef && (
-              <button
-                type="button"
-                onClick={() =>
-                  onJumpToLesson(selectedNode.details!.learnRef!.lessonId, selectedNode.details!.learnRef!.stepIndex)
-                }
-                className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-[#1E6B43] hover:underline cursor-pointer"
-              >
-                <span>{selectedNode.details.learnRef.label}</span>
-                <ArrowUpRight className="w-3 h-3" />
-              </button>
-            )}
-          </div>
-        )}
-
         <div className="space-y-2">
           <div className="font-mono text-[11px] font-semibold tracking-wider text-[#2B5B84]">
             STAGE {stage.stageNumber} OF {blueprint.stages.length} · {stage.scaleLabel}
@@ -389,7 +348,9 @@ export function BlueprintsView({
       {inspectedNode && (
         <NodeInspector
           node={inspectedNode}
+          scene={stage.diagram}
           onClose={() => setInspectedNode(null)}
+          onSelectNode={(nextNode) => setInspectedNode(nextNode)}
           onJumpToLesson={(lid, sid) => {
             setInspectedNode(null);
             onJumpToLesson(lid, sid);
@@ -398,6 +359,7 @@ export function BlueprintsView({
             setInspectedNode(null);
             onSelectDrill?.(drillId);
           }}
+          onAskAI={onAskAI}
         />
       )}
     </div>

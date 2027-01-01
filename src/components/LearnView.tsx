@@ -1,18 +1,23 @@
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Award,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
   Lightbulb,
+  ListChecks,
   PanelLeftClose,
   PanelLeftOpen,
+  Scale,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { CURRICULUM_MODULES, FULL_LESSONS_LIST, FULL_LESSONS_MAP } from '../data';
-import { CurriculumModule, FullLesson, LessonSummary, TrackFilter } from '../types/schema';
+import { CurriculumModule, DiagramNode, FullLesson, LessonStep, LessonSummary, TrackFilter } from '../types/schema';
 import { CodeBlock } from './CodeBlock';
 import { IsometricCanvas } from './IsometricCanvas';
 import { RichText } from './RichText';
@@ -26,7 +31,17 @@ interface LearnViewProps {
   onSelectLesson: (lessonId: string, stepIndex?: number) => void;
   onSelectStep: (stepIndex: number) => void;
   onSelectDrill?: (drillId: string) => void;
+  onAskAI?: (prompt: string) => void;
 }
+
+const STEP_KIND_META: Record<NonNullable<LessonStep['stepKind']>, { label: string; cls: string }> = {
+  problem: { label: 'Problem', cls: 'bg-[#F9D6D5] text-[#B91C1C] border-[#B91C1C]/40' },
+  concept: { label: 'Concept', cls: 'bg-[#D8E8F8] text-[#2B5B84] border-[#2B5B84]/40' },
+  process: { label: 'Process', cls: 'bg-[#D9EFE0] text-[#1E6B43] border-[#1E6B43]/40' },
+  tradeoff: { label: 'Trade-offs', cls: 'bg-[#FBE8C8] text-[#B45309] border-[#B45309]/40' },
+  'best-practice': { label: 'Best Practice', cls: 'bg-[#E9E1F8] text-[#5B3A9B] border-[#5B3A9B]/40' },
+  recap: { label: 'Recap', cls: 'bg-[#F3EFE6] text-[#1F2421] border-[#1F2421]/30' },
+};
 
 function matchesTrack(examTag: string, filter: TrackFilter): boolean {
   if (filter === 'all') return true;
@@ -55,11 +70,12 @@ export function LearnView({
   onSelectLesson,
   onSelectStep,
   onSelectDrill,
+  onAskAI,
 }: LearnViewProps) {
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window === 'undefined' ? true : window.innerWidth >= 1024
   );
-  const [inspectedNode, setInspectedNode] = useState<import('../types/schema').DiagramNode | null>(null);
+  const [inspectedNode, setInspectedNode] = useState<DiagramNode | null>(null);
   const [openModules, setOpenModules] = useState<Record<string, boolean>>(() => {
     const activeMod = lessonId.slice(1, 3);
     return { '01': true, '02': true, '03': true, [activeMod]: true };
@@ -68,7 +84,12 @@ export function LearnView({
   useEffect(() => {
     const activeMod = lessonId.slice(1, 3);
     setOpenModules((prev) => ({ ...prev, [activeMod]: true }));
+    setInspectedNode(null);
   }, [lessonId]);
+
+  useEffect(() => {
+    setInspectedNode(null);
+  }, [stepIndex]);
 
   const activeFullLesson: FullLesson | undefined = FULL_LESSONS_MAP[lessonId];
 
@@ -77,8 +98,19 @@ export function LearnView({
       const found = mod.lessons.find((l) => l.id === lessonId);
       if (found) return { mod, lesson: found };
     }
-    return { mod: CURRICULUM_MODULES[1], lesson: CURRICULUM_MODULES[1].lessons[2] };
+    return { mod: CURRICULUM_MODULES[0], lesson: CURRICULUM_MODULES[0].lessons[0] };
   }, [lessonId]);
+
+  const orderedLessons = useMemo(
+    () => CURRICULUM_MODULES.flatMap((m) => m.lessons.map((l) => ({ mod: m, lesson: l }))),
+    []
+  );
+  const currentOrderIdx = orderedLessons.findIndex((item) => item.lesson.id === lessonId);
+  const prevLessonEntry = currentOrderIdx > 0 ? orderedLessons[currentOrderIdx - 1] : undefined;
+  const nextLessonEntry =
+    currentOrderIdx >= 0 && currentOrderIdx < orderedLessons.length - 1
+      ? orderedLessons[currentOrderIdx + 1]
+      : undefined;
 
   // Overall progress across all interactive steps
   const totalInteractiveSteps = useMemo(
@@ -299,35 +331,67 @@ export function LearnView({
             <IsometricCanvas
               scene={currentStep.diagram}
               interactiveNodes
-              interactiveHint="Click any component to inspect it"
+              interactiveHint="Click any node or arrow to explore"
               selectedNodeId={inspectedNode?.id ?? null}
               onNodeClick={(node) => setInspectedNode(node)}
               minHeightClass="min-h-[380px] flex-1"
             />
 
-            {/* Bottom Step Timeline */}
+            {/* Quick-jump component pills so beginners immediately discover clickable nodes */}
+            {currentStep.diagram.nodes.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B655B] mr-1">
+                  Inspect Components:
+                </span>
+                {currentStep.diagram.nodes.map((node) => (
+                  <button
+                    key={node.id}
+                    type="button"
+                    onClick={() => setInspectedNode(node)}
+                    className={`px-2.5 py-1 rounded-full border font-mono text-[10.5px] transition-colors cursor-pointer ${
+                      inspectedNode?.id === node.id
+                        ? 'border-[#1E6B43] bg-[#D9EFE0] text-[#1E6B43] font-semibold'
+                        : 'border-[#E2DBD0] bg-[#FFFFFF] hover:border-[#1F2421] text-[#3C423E]'
+                    }`}
+                  >
+                    {node.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Bottom Step Timeline with connected progress track */}
             <div className="rounded-xl border-[1.5px] border-[#E2DBD0] bg-[#FFFFFF] px-4 py-3">
               <div className="flex items-center justify-between mb-2.5">
                 <span className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[#525954]">
                   In This Lesson
                 </span>
                 <span className="font-mono text-[10.5px] text-[#7A746A]">
-                  Use ← → arrow keys to step through
+                  Step {safeStepIdx + 1} of {activeFullLesson.steps.length} · ← → keys
                 </span>
               </div>
-              <div className="flex items-start gap-2 overflow-x-auto pb-1">
+              <div className="relative flex items-start gap-2 overflow-x-auto pb-1">
                 {activeFullLesson.steps.map((st, idx) => {
                   const isActive = idx === safeStepIdx;
                   const isVisited = visitedForLesson.includes(idx);
+                  const hasNext = idx < activeFullLesson.steps.length - 1;
                   return (
                     <button
                       key={st.id}
                       type="button"
                       onClick={() => onSelectStep(idx)}
-                      className="flex flex-col items-center gap-1.5 min-w-[92px] max-w-[116px] shrink-0 group cursor-pointer"
+                      className="relative flex flex-col items-center gap-1.5 min-w-[96px] flex-1 max-w-[140px] shrink-0 group cursor-pointer"
                     >
+                      {hasNext && (
+                        <span
+                          aria-hidden="true"
+                          className={`absolute top-3.5 left-1/2 w-full h-[2px] ${
+                            idx < safeStepIdx || isVisited ? 'bg-[#1E6B43]/50' : 'bg-[#E2DBD0]'
+                          }`}
+                        />
+                      )}
                       <div
-                        className={`w-7 h-7 rounded-full border-[1.5px] flex items-center justify-center font-mono-tabular text-[11.5px] font-semibold transition-all ${
+                        className={`relative z-10 w-7 h-7 rounded-full border-[1.5px] flex items-center justify-center font-mono-tabular text-[11.5px] font-semibold transition-all ${
                           isActive
                             ? 'bg-[#1F2421] text-[#FAF8F3] border-[#1F2421] scale-105'
                             : isVisited
@@ -349,17 +413,77 @@ export function LearnView({
                 })}
               </div>
             </div>
+
+            {/* Ordered Previous / Next Lesson Navigation */}
+            <div className="grid sm:grid-cols-2 gap-3">
+              {prevLessonEntry ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectLesson(prevLessonEntry.lesson.id, 0)}
+                  className="text-left p-3 rounded-xl border border-[#E2DBD0] hover:border-[#1F2421] bg-[#FFFFFF] hover:bg-[#F3EFE6] transition-colors cursor-pointer flex items-center gap-3"
+                >
+                  <ArrowLeft className="w-4 h-4 text-[#525954] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-mono text-[10px] text-[#7A746A]">
+                      Prev · Mod {prevLessonEntry.mod.number}
+                    </div>
+                    <div className="text-[12.5px] font-semibold text-[#1F2421] truncate">
+                      {prevLessonEntry.lesson.title}
+                    </div>
+                  </div>
+                </button>
+              ) : (
+                <div />
+              )}
+              {nextLessonEntry && (
+                <button
+                  type="button"
+                  onClick={() => onSelectLesson(nextLessonEntry.lesson.id, 0)}
+                  className="text-right p-3 rounded-xl border border-[#E2DBD0] hover:border-[#1E6B43] bg-[#FFFFFF] hover:bg-[#D9EFE0]/45 transition-colors cursor-pointer flex items-center justify-end gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="font-mono text-[10px] text-[#1E6B43]">
+                      Next · Mod {nextLessonEntry.mod.number}
+                    </div>
+                    <div className="text-[12.5px] font-semibold text-[#1F2421] truncate">
+                      {nextLessonEntry.lesson.title}
+                    </div>
+                  </div>
+                  <ArrowRight className="w-4 h-4 text-[#1E6B43] shrink-0" />
+                </button>
+              )}
+            </div>
           </main>
 
           {/* Right Narrative Panel */}
-          <aside className="w-full xl:w-[372px] shrink-0 border-t xl:border-t-0 xl:border-l border-[#E2DBD0] bg-[#FAF8F3] p-5 flex flex-col gap-4 xl:max-h-[calc(100vh-56px)] xl:sticky xl:top-14 xl:overflow-y-auto">
+          <aside className="w-full xl:w-[392px] shrink-0 border-t xl:border-t-0 xl:border-l border-[#E2DBD0] bg-[#FAF8F3] p-5 flex flex-col gap-4 xl:max-h-[calc(100vh-56px)] xl:sticky xl:top-14 xl:overflow-y-auto">
             <div className="space-y-2">
-              <div className="font-mono text-[11px] font-semibold tracking-wider text-[#1E6B43]">
-                STEP {safeStepIdx + 1} / {activeFullLesson.steps.length}
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-mono text-[11px] font-semibold tracking-wider text-[#1E6B43]">
+                  STEP {safeStepIdx + 1} / {activeFullLesson.steps.length}
+                </div>
+                {currentStep.stepKind && STEP_KIND_META[currentStep.stepKind] && (
+                  <span
+                    className={`px-2 py-0.5 rounded border font-mono text-[9.5px] font-semibold uppercase tracking-wider ${STEP_KIND_META[currentStep.stepKind].cls}`}
+                  >
+                    {STEP_KIND_META[currentStep.stepKind].label}
+                  </span>
+                )}
               </div>
               <h2 className="font-display text-[20px] font-bold text-[#1F2421] leading-snug text-balance">
                 {currentStep.headline}
               </h2>
+              {currentStep.definition && (
+                <div className="rounded-lg border-[1.5px] border-[#2B5B84]/40 bg-[#D8E8F8]/45 p-3 space-y-1">
+                  <div className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#2B5B84]">
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>Definition</span>
+                  </div>
+                  <p className="text-[12.5px] leading-relaxed text-[#1F2421]">
+                    <RichText text={currentStep.definition} />
+                  </p>
+                </div>
+              )}
               <div className="space-y-2.5 text-[13.5px] leading-[1.6] text-[#2F3531]">
                 {currentStep.paragraphs.map((p, i) => (
                   <p key={i}>
@@ -369,6 +493,27 @@ export function LearnView({
               </div>
             </div>
 
+            {currentStep.processSteps && currentStep.processSteps.length > 0 && (
+              <div className="rounded-lg border border-[#E2DBD0] bg-[#FFFFFF] p-3.5 space-y-2">
+                <div className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#2B5B84]">
+                  <ListChecks className="w-3.5 h-3.5" />
+                  <span>Step-by-Step Process</span>
+                </div>
+                <ol className="space-y-1.5 text-[12.5px] text-[#2F3531]">
+                  {currentStep.processSteps.map((ps, i) => (
+                    <li key={i} className="flex items-start gap-2">
+                      <span className="font-mono text-[10.5px] font-bold text-[#2B5B84] bg-[#D8E8F8] rounded px-1.5 py-0.5 shrink-0 mt-0.5">
+                        {i + 1}
+                      </span>
+                      <span className="leading-snug">
+                        <RichText text={ps} />
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+
             {currentStep.keyInsight && (
               <div className="rounded-lg border-[1.5px] border-[#1E6B43]/50 bg-[#D9EFE0]/55 p-3.5 space-y-1">
                 <div className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[#1E6B43]">
@@ -377,6 +522,18 @@ export function LearnView({
                 </div>
                 <p className="text-[12.5px] leading-relaxed text-[#1F2421]">
                   <RichText text={currentStep.keyInsight} />
+                </p>
+              </div>
+            )}
+
+            {currentStep.watchOut && (
+              <div className="rounded-lg border-[1.5px] border-[#B91C1C]/45 bg-[#F9D6D5]/55 p-3.5 space-y-1">
+                <div className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[#B91C1C]">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>Watch Out</span>
+                </div>
+                <p className="text-[12.5px] leading-relaxed text-[#1F2421]">
+                  <RichText text={currentStep.watchOut} />
                 </p>
               </div>
             )}
@@ -407,6 +564,42 @@ export function LearnView({
               />
             )}
 
+            {currentStep.tradeoffs && currentStep.tradeoffs.length > 0 && (
+              <div className="rounded-lg border-[1.5px] border-[#B45309]/40 bg-[#FBE8C8]/40 p-3.5 space-y-2.5">
+                <div className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[#B45309]">
+                  <Scale className="w-3.5 h-3.5" />
+                  <span>Trade-offs & Alternatives</span>
+                </div>
+                <div className="space-y-2">
+                  {currentStep.tradeoffs.map((t, i) => (
+                    <div key={i} className="rounded-md bg-[#FFFFFF] border border-[#E2DBD0] p-2.5 space-y-1 text-[12px]">
+                      <div className="font-semibold text-[#1F2421]">{t.option}</div>
+                      <div><span className="font-semibold text-[#1E6B43]">Pros:</span> <RichText text={t.pros} /></div>
+                      <div><span className="font-semibold text-[#B91C1C]">Cons:</span> <RichText text={t.cons} /></div>
+                      <div className="text-[#525954]"><span className="font-semibold text-[#2B5B84]">Use when:</span> <RichText text={t.whenToUse} /></div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {currentStep.bestPractices && currentStep.bestPractices.length > 0 && (
+              <div className="rounded-lg border-[1.5px] border-[#1E6B43]/35 bg-[#FFFFFF] p-3.5 space-y-1.5">
+                <div className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[#1E6B43]">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Best Practices</span>
+                </div>
+                <ul className="space-y-1.5 text-[12.5px] text-[#2F3531]">
+                  {currentStep.bestPractices.map((bp, i) => (
+                    <li key={i} className="flex items-start gap-2">
+                      <Check className="w-3.5 h-3.5 text-[#1E6B43] shrink-0 mt-0.5" />
+                      <span className="leading-snug"><RichText text={bp} /></span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {currentStep.examTip && (
               <div
                 className={`rounded-lg border-[1.5px] p-3.5 space-y-1 transition-colors ${
@@ -417,7 +610,7 @@ export function LearnView({
               >
                 <div className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[#5B3A9B]">
                   <Award className="w-3.5 h-3.5" />
-                  <span>Exam Tip</span>
+                  <span>Exam & Interview Tip</span>
                 </div>
                 <p className="text-[12.5px] leading-relaxed text-[#1F2421]">
                   <RichText text={currentStep.examTip} />
@@ -426,42 +619,47 @@ export function LearnView({
             )}
 
             {/* Back / Next Step Navigation */}
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                type="button"
-                disabled={safeStepIdx === 0}
-                onClick={() => onSelectStep(Math.max(0, safeStepIdx - 1))}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border-[1.5px] border-[#1F2421] bg-[#FFFFFF] hover:bg-[#F3EFE6] disabled:opacity-40 disabled:cursor-not-allowed text-[12.5px] font-medium text-[#1F2421] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back</span>
-              </button>
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safeStepIdx === 0}
+                  onClick={() => onSelectStep(Math.max(0, safeStepIdx - 1))}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border-[1.5px] border-[#1F2421] bg-[#FFFFFF] hover:bg-[#F3EFE6] disabled:opacity-40 disabled:cursor-not-allowed text-[12.5px] font-medium text-[#1F2421] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back</span>
+                </button>
 
-              {safeStepIdx < activeFullLesson.steps.length - 1 ? (
-                <button
-                  type="button"
-                  onClick={() => onSelectStep(safeStepIdx + 1)}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border-[1.5px] border-[#1F2421] bg-[#D9EFE0] hover:bg-[#C6E7D1] text-[12.5px] font-semibold text-[#1E6B43] transition-colors cursor-pointer min-w-0"
-                >
-                  <span className="truncate">
-                    Next: {activeFullLesson.steps[safeStepIdx + 1].shortTitle}
-                  </span>
-                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const currentFullIdx = FULL_LESSONS_LIST.findIndex((l) => l.id === activeFullLesson.id);
-                    const nextLesson = FULL_LESSONS_LIST[(currentFullIdx + 1) % FULL_LESSONS_LIST.length];
-                    onSelectLesson(nextLesson.id, 0);
-                  }}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border-[1.5px] border-[#1F2421] bg-[#D9EFE0] hover:bg-[#C6E7D1] text-[12.5px] font-semibold text-[#1E6B43] transition-colors cursor-pointer min-w-0"
-                >
-                  <span className="truncate">Next Lab</span>
-                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                </button>
-              )}
+                {safeStepIdx < activeFullLesson.steps.length - 1 ? (
+                  <button
+                    type="button"
+                    onClick={() => onSelectStep(safeStepIdx + 1)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border-[1.5px] border-[#1F2421] bg-[#D9EFE0] hover:bg-[#C6E7D1] text-[12.5px] font-semibold text-[#1E6B43] transition-colors cursor-pointer min-w-0"
+                  >
+                    <span className="truncate">
+                      Next: {activeFullLesson.steps[safeStepIdx + 1].shortTitle}
+                    </span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const currentFullIdx = FULL_LESSONS_LIST.findIndex((l) => l.id === activeFullLesson.id);
+                      const nextLesson = FULL_LESSONS_LIST[(currentFullIdx + 1) % FULL_LESSONS_LIST.length];
+                      onSelectLesson(nextLesson.id, 0);
+                    }}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border-[1.5px] border-[#1F2421] bg-[#D9EFE0] hover:bg-[#C6E7D1] text-[12.5px] font-semibold text-[#1E6B43] transition-colors cursor-pointer min-w-0"
+                  >
+                    <span className="truncate">Next Lesson</span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                )}
+              </div>
+              <div className="text-center font-mono text-[10px] text-[#7A746A]">
+                ← → step · R replay · Space pause
+              </div>
             </div>
 
             {/* You'll Learn Checklist */}
@@ -470,12 +668,25 @@ export function LearnView({
                 You’ll Learn
               </div>
               <ul className="space-y-1.5">
-                {activeFullLesson.youWillLearn.map((item, i) => (
-                  <li key={i} className="flex items-start gap-2 text-[12px] text-[#3C423E] leading-snug">
-                    <Check className="w-3.5 h-3.5 text-[#1E6B43] shrink-0 mt-0.5" />
-                    <span>{item}</span>
-                  </li>
-                ))}
+                {activeFullLesson.youWillLearn.map((item, i) => {
+                  const checked =
+                    i <= Math.floor((safeStepIdx / Math.max(1, activeFullLesson.steps.length - 1)) * (activeFullLesson.youWillLearn.length - 1)) ||
+                    visitedForLesson.length >= activeFullLesson.steps.length;
+                  return (
+                    <li key={i} className="flex items-start gap-2 text-[12px] leading-snug">
+                      <span
+                        className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 mt-0.5 ${
+                          checked
+                            ? 'bg-[#D9EFE0] border-[#1E6B43] text-[#1E6B43]'
+                            : 'bg-[#FFFFFF] border-[#C8C0B2] text-transparent'
+                        }`}
+                      >
+                        <Check className="w-2.5 h-2.5" />
+                      </span>
+                      <span className={checked ? 'text-[#1F2421] font-medium' : 'text-[#525954]'}>{item}</span>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           </aside>
@@ -558,7 +769,10 @@ export function LearnView({
       {inspectedNode && (
         <NodeInspector
           node={inspectedNode}
+          scene={currentStep?.diagram}
+          stepContext={currentStep}
           onClose={() => setInspectedNode(null)}
+          onSelectNode={(nextNode) => setInspectedNode(nextNode)}
           onJumpToLesson={(lid, sid) => {
             setInspectedNode(null);
             onSelectLesson(lid, sid);
@@ -567,6 +781,7 @@ export function LearnView({
             setInspectedNode(null);
             onSelectDrill?.(drillId);
           }}
+          onAskAI={onAskAI}
         />
       )}
 

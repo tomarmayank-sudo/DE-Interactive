@@ -10,7 +10,7 @@ export type NodeShape =
 
 export type PacketColor = 'green' | 'blue' | 'amber' | 'red' | 'purple';
 
-export type TabId = 'learn' | 'practice' | 'blueprints' | 'cheatsheets';
+export type TabId = 'learn' | 'practice' | 'blueprints' | 'cheatsheets' | 'ai';
 
 export type TrackFilter = 'all' | 'associate' | 'pro';
 
@@ -136,15 +136,28 @@ export interface KpiMetric {
   note?: string;
 }
 
+export interface LessonTradeoff {
+  option: string;
+  pros: string;
+  cons: string;
+  whenToUse: string;
+}
+
 export interface LessonStep {
   id: string;
   shortTitle: string;
+  stepKind?: 'problem' | 'concept' | 'process' | 'tradeoff' | 'best-practice' | 'recap';
   headline: string;
+  definition?: string;
   paragraphs: string[];
+  processSteps?: string[];
   keyInsight?: string;
+  watchOut?: string;
   whatChanged?: string[];
+  tradeoffs?: LessonTradeoff[];
+  bestPractices?: string[];
   code?: {
-    language: 'sql' | 'python' | 'yaml' | 'json';
+    language: 'sql' | 'python' | 'yaml' | 'json' | 'scala' | 'bash';
     title: string;
     snippet: string;
   };

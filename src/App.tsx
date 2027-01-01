@@ -4,74 +4,240 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AITutorView } from './components/AITutorView';
 import { BlueprintsView } from './components/BlueprintsView';
 import { CheatsheetsView } from './components/CheatsheetsView';
 import { LearnView } from './components/LearnView';
 import { PracticeView } from './components/PracticeView';
 import { SearchModal } from './components/SearchModal';
 import { TopNav } from './components/TopNav';
-import { BLUEPRINTS, FULL_LESSONS_LIST, FULL_LESSONS_MAP, PRACTICE_DRILLS } from './data';
+import { BLUEPRINTS, CHEATSHEETS, FULL_LESSONS_LIST, FULL_LESSONS_MAP, PRACTICE_DRILLS } from './data';
 import { useProgress } from './hooks/useProgress';
 import { DeepLinkTarget, TabId } from './types/schema';
-import { GeminiChatMessage, geminiChat } from './lib/gemini';
-import { Bot, X, Send, Sparkles } from 'lucide-react';
-import { RichText } from './components/RichText';
+
+interface RouteState {
+  tab: TabId;
+  lessonId: string;
+  stepIndex: number;
+  drillId: string | null;
+  blueprintId: string | null;
+  stageIndex: number;
+  cheatsheetId: string | null;
+}
+
+const DEFAULT_LESSON_ID = 'm01-l1';
+
+function clampStep(lessonId: string, stepIndex: number): number {
+  const full = FULL_LESSONS_MAP[lessonId];
+  if (!full || full.steps.length === 0) return 0;
+  return Math.max(0, Math.min(stepIndex, full.steps.length - 1));
+}
+
+function clampStage(blueprintId: string | null, stageIndex: number): number {
+  if (!blueprintId) return 0;
+  const bp = BLUEPRINTS.find((b) => b.id === blueprintId);
+  if (!bp || bp.stages.length === 0) return 0;
+  return Math.max(0, Math.min(stageIndex, bp.stages.length - 1));
+}
+
+function parseHash(hash: string): RouteState {
+  const clean = hash.replace(/^#\/?/, '').trim();
+  const parts = clean ? clean.split('/').filter(Boolean) : [];
+  const head = parts[0]?.toLowerCase();
+
+  const base: RouteState = {
+    tab: 'learn',
+    lessonId: DEFAULT_LESSON_ID,
+    stepIndex: 0,
+    drillId: null,
+    blueprintId: null,
+    stageIndex: 0,
+    cheatsheetId: null,
+  };
+
+  if (!head) return base;
+
+  if (head === 'practice') {
+    const candidate = parts[1] ?? null;
+    const validDrill = candidate && PRACTICE_DRILLS.some((d) => d.id === candidate) ? candidate : null;
+    return { ...base, tab: 'practice', drillId: validDrill };
+  }
+
+  if (head === 'blueprints') {
+    const candidate = parts[1] ?? null;
+    const validBp = candidate && BLUEPRINTS.some((b) => b.id === candidate) ? candidate : null;
+    const rawStage = parts[2] ? parseInt(parts[2], 10) - 1 : 0;
+    return {
+      ...base,
+      tab: 'blueprints',
+      blueprintId: validBp,
+      stageIndex: Number.isNaN(rawStage) ? 0 : clampStage(validBp, rawStage),
+    };
+  }
+
+  if (head === 'cheatsheets') {
+    const candidate = parts[1] ?? null;
+    const validCs = candidate && CHEATSHEETS.some((c) => c.id === candidate) ? candidate : null;
+    return { ...base, tab: 'cheatsheets', cheatsheetId: validCs };
+  }
+
+  if (head === 'ai') {
+    return { ...base, tab: 'ai' };
+  }
+
+  if (head === 'learn') {
+    const candidate = parts[1] && FULL_LESSONS_MAP[parts[1]] ? parts[1] : DEFAULT_LESSON_ID;
+    const rawStep = parts[2] ? parseInt(parts[2], 10) - 1 : 0;
+    return {
+      ...base,
+      tab: 'learn',
+      lessonId: candidate,
+      stepIndex: Number.isNaN(rawStep) ? 0 : clampStep(candidate, rawStep),
+    };
+  }
+
+  // Shorthand support: #/m02-l3/2
+  if (FULL_LESSONS_MAP[head]) {
+    const rawStep = parts[1] ? parseInt(parts[1], 10) - 1 : 0;
+    return {
+      ...base,
+      tab: 'learn',
+      lessonId: head,
+      stepIndex: Number.isNaN(rawStep) ? 0 : clampStep(head, rawStep),
+    };
+  }
+
+  return base;
+}
+
+function buildHash(state: RouteState): string {
+  switch (state.tab) {
+    case 'practice':
+      return state.drillId ? `#/practice/${state.drillId}` : '#/practice';
+    case 'blueprints':
+      return state.blueprintId
+        ? `#/blueprints/${state.blueprintId}/${state.stageIndex + 1}`
+        : '#/blueprints';
+    case 'cheatsheets':
+      return state.cheatsheetId ? `#/cheatsheets/${state.cheatsheetId}` : '#/cheatsheets';
+    case 'ai':
+      return '#/ai';
+    case 'learn':
+    default:
+      return `#/learn/${state.lessonId}/${state.stepIndex + 1}`;
+  }
+}
 
 export default function App() {
-  const { visitedSteps, solvedDrills, trackFilter, markStepVisited, markDrillSolved, setTrackFilter } =
-    useProgress();
+  const {
+    visitedSteps,
+    solvedDrills,
+    trackFilter,
+    markStepVisited,
+    markDrillSolved,
+    setTrackFilter,
+    resetProgress,
+  } = useProgress();
 
-  const [activeTab, setActiveTab] = useState<TabId>('learn');
-  const [lessonId, setLessonId] = useState<string>('m02-l3');
-  const [stepIndex, setStepIndex] = useState<number>(0);
-  const [selectedDrillId, setSelectedDrillId] = useState<string | null>(null);
-  const [selectedBlueprintId, setSelectedBlueprintId] = useState<string | null>(null);
-  const [stageIndex, setStageIndex] = useState<number>(0);
-  const [selectedCheatsheetId, setSelectedCheatsheetId] = useState<string | null>(null);
+  const [route, setRoute] = useState<RouteState>(() => parseHash(window.location.hash));
   const [searchOpen, setSearchOpen] = useState(false);
-  const [aiChatOpen, setAiChatOpen] = useState(false);
-  const [aiChat, setAiChat] = useState<{
-    messages: GeminiChatMessage[];
-    loading: boolean;
-    input: string;
-  }>({ messages: [], loading: false, input: '' });
+  const [queuedAiPrompt, setQueuedAiPrompt] = useState<string | null>(null);
 
-  // Mark active interactive lesson step visited (clamped safely to valid step bounds)
+  // Sync URL hash -> state on browser Back/Forward or manual hash edits
   useEffect(() => {
-    const full = FULL_LESSONS_MAP[lessonId];
-    if (activeTab === 'learn' && full) {
-      const clamped = Math.max(0, Math.min(stepIndex, full.steps.length - 1));
-      markStepVisited(lessonId, clamped);
+    const onHashChange = () => {
+      setRoute(parseHash(window.location.hash));
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  // Sync state -> URL hash (replace initial empty hash so refresh lands cleanly)
+  useEffect(() => {
+    const nextHash = buildHash(route);
+    if (window.location.hash !== nextHash) {
+      if (!window.location.hash) {
+        window.history.replaceState(null, '', nextHash);
+      } else {
+        window.history.pushState(null, '', nextHash);
+      }
     }
-  }, [activeTab, lessonId, stepIndex, markStepVisited]);
+  }, [route]);
+
+  // Keep document.title synced with current view
+  useEffect(() => {
+    const baseTitle = 'Lakehouse to Scale';
+    if (route.tab === 'learn') {
+      const lesson = FULL_LESSONS_MAP[route.lessonId];
+      document.title = lesson ? `${lesson.title} · ${baseTitle}` : baseTitle;
+    } else if (route.tab === 'practice') {
+      const drill = route.drillId ? PRACTICE_DRILLS.find((d) => d.id === route.drillId) : undefined;
+      document.title = drill ? `${drill.title} · Practice · ${baseTitle}` : `Practice · ${baseTitle}`;
+    } else if (route.tab === 'blueprints') {
+      const bp = route.blueprintId ? BLUEPRINTS.find((b) => b.id === route.blueprintId) : undefined;
+      document.title = bp ? `${bp.title} · Blueprints · ${baseTitle}` : `Blueprints · ${baseTitle}`;
+    } else if (route.tab === 'cheatsheets') {
+      const cs = route.cheatsheetId ? CHEATSHEETS.find((c) => c.id === route.cheatsheetId) : undefined;
+      document.title = cs ? `${cs.title} · Cheatsheets · ${baseTitle}` : `Cheatsheets · ${baseTitle}`;
+    } else {
+      document.title = `AI Tutor · ${baseTitle}`;
+    }
+  }, [route]);
+
+  // Mark active interactive lesson step visited
+  useEffect(() => {
+    const full = FULL_LESSONS_MAP[route.lessonId];
+    if (route.tab === 'learn' && full) {
+      markStepVisited(route.lessonId, clampStep(route.lessonId, route.stepIndex));
+    }
+  }, [route.tab, route.lessonId, route.stepIndex, markStepVisited]);
+
+  const handleSelectTab = useCallback((tab: TabId) => {
+    setRoute((prev) => ({
+      ...prev,
+      tab,
+      lessonId: prev.lessonId || DEFAULT_LESSON_ID,
+    }));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   const handleJumpToLesson = useCallback((nextLessonId: string, nextStep = 0) => {
-    const full = FULL_LESSONS_MAP[nextLessonId];
-    const clamped = full ? Math.max(0, Math.min(nextStep, full.steps.length - 1)) : 0;
-    setActiveTab('learn');
-    setLessonId(nextLessonId);
-    setStepIndex(clamped);
+    const safeId = FULL_LESSONS_MAP[nextLessonId] ? nextLessonId : DEFAULT_LESSON_ID;
+    setRoute((prev) => ({
+      ...prev,
+      tab: 'learn',
+      lessonId: safeId,
+      stepIndex: clampStep(safeId, nextStep),
+    }));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleAskAI = useCallback((prompt: string) => {
+    setQueuedAiPrompt(prompt);
+    setRoute((prev) => ({ ...prev, tab: 'ai' }));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
   const handleNavigate = useCallback((target: DeepLinkTarget) => {
-    setActiveTab(target.tab);
-    if (target.lessonId) {
-      const full = FULL_LESSONS_MAP[target.lessonId];
-      const clamped = full ? Math.max(0, Math.min(target.stepIndex ?? 0, full.steps.length - 1)) : 0;
-      setLessonId(target.lessonId);
-      setStepIndex(clamped);
-    }
-    if (target.tab === 'practice') {
-      setSelectedDrillId(target.drillId ?? null);
-    }
-    if (target.tab === 'blueprints') {
-      setSelectedBlueprintId(target.blueprintId ?? null);
-      setStageIndex(target.stageIndex ?? 0);
-    }
-    if (target.tab === 'cheatsheets') {
-      setSelectedCheatsheetId(target.cheatsheetId ?? null);
-    }
+    setRoute((prev) => {
+      const next: RouteState = { ...prev, tab: target.tab };
+      if (target.lessonId) {
+        const safeId = FULL_LESSONS_MAP[target.lessonId] ? target.lessonId : DEFAULT_LESSON_ID;
+        next.lessonId = safeId;
+        next.stepIndex = clampStep(safeId, target.stepIndex ?? 0);
+      }
+      if (target.tab === 'practice') {
+        next.drillId = target.drillId ?? null;
+      }
+      if (target.tab === 'blueprints') {
+        next.blueprintId = target.blueprintId ?? null;
+        next.stageIndex = clampStage(next.blueprintId, target.stageIndex ?? 0);
+      }
+      if (target.tab === 'cheatsheets') {
+        next.cheatsheetId = target.cheatsheetId ?? null;
+      }
+      return next;
+    });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
@@ -83,33 +249,30 @@ export default function App() {
         setSearchOpen((prev) => !prev);
         return;
       }
-
       if (searchOpen) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
         return;
       }
-
       if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
         const dir = e.key === 'ArrowRight' ? 1 : -1;
-        if (activeTab === 'learn') {
-          const full = FULL_LESSONS_MAP[lessonId];
-          if (full) {
-            setStepIndex((prev) => Math.max(0, Math.min(full.steps.length - 1, prev + dir)));
-          }
-        } else if (activeTab === 'blueprints' && selectedBlueprintId) {
-          const bp = BLUEPRINTS.find((b) => b.id === selectedBlueprintId);
-          if (bp && bp.isFull && bp.stages.length > 0) {
-            setStageIndex((prev) => Math.max(0, Math.min(bp.stages.length - 1, prev + dir)));
-          }
+        if (route.tab === 'learn') {
+          setRoute((prev) => ({
+            ...prev,
+            stepIndex: clampStep(prev.lessonId, prev.stepIndex + dir),
+          }));
+        } else if (route.tab === 'blueprints' && route.blueprintId) {
+          setRoute((prev) => ({
+            ...prev,
+            stageIndex: clampStage(prev.blueprintId, prev.stageIndex + dir),
+          }));
         }
       }
     };
-
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, lessonId, searchOpen, selectedBlueprintId]);
+  }, [route.tab, route.blueprintId, searchOpen]);
 
   const progressTotals = useMemo(() => {
     const totalSteps = FULL_LESSONS_LIST.reduce((acc, l) => acc + l.steps.length, 0);
@@ -123,76 +286,90 @@ export default function App() {
     };
   }, [visitedSteps, solvedDrills]);
 
+  const activeLesson = FULL_LESSONS_MAP[route.lessonId];
+
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF8F3] text-[#1F2421]">
       <TopNav
-        activeTab={activeTab}
-        onSelectTab={(tab) => {
-          setActiveTab(tab);
-          if (tab === 'learn' && !lessonId) {
-            setLessonId('m02-l3');
-            setStepIndex(0);
-          }
-        }}
+        activeTab={route.tab}
+        onSelectTab={handleSelectTab}
         onOpenSearch={() => setSearchOpen(true)}
-        onOpenAI={() => setAiChatOpen(true)}
         trackFilter={trackFilter}
         onChangeTrack={setTrackFilter}
         completedCount={progressTotals.completed}
         totalCount={progressTotals.total}
+        onResetProgress={resetProgress}
       />
 
       <div className="flex-1 flex flex-col">
-        {activeTab === 'learn' && (
+        {route.tab === 'learn' && (
           <LearnView
-            lessonId={lessonId}
-            stepIndex={stepIndex}
+            lessonId={route.lessonId}
+            stepIndex={route.stepIndex}
             trackFilter={trackFilter}
             visitedSteps={visitedSteps}
-            onSelectLesson={(nextId, nextStep = 0) => {
-              setLessonId(nextId);
-              setStepIndex(nextStep);
-            }}
-            onSelectStep={setStepIndex}
-            onSelectDrill={(drillId) => {
-              setActiveTab('practice');
-              setSelectedDrillId(drillId);
-            }}
+            onSelectLesson={(nextId, nextStep = 0) => handleJumpToLesson(nextId, nextStep)}
+            onSelectStep={(nextStep) =>
+              setRoute((prev) => ({ ...prev, stepIndex: clampStep(prev.lessonId, nextStep) }))
+            }
+            onSelectDrill={(drillId) =>
+              setRoute((prev) => ({ ...prev, tab: 'practice', drillId }))
+            }
+            onAskAI={handleAskAI}
           />
         )}
 
-        {activeTab === 'practice' && (
+        {route.tab === 'practice' && (
           <PracticeView
-            selectedDrillId={selectedDrillId}
+            selectedDrillId={route.drillId}
             solvedDrills={solvedDrills}
-            onSelectDrill={setSelectedDrillId}
+            onSelectDrill={(drillId) => setRoute((prev) => ({ ...prev, drillId }))}
             onMarkSolved={markDrillSolved}
             onJumpToLesson={handleJumpToLesson}
+            onAskAI={handleAskAI}
           />
         )}
 
-        {activeTab === 'blueprints' && (
+        {route.tab === 'blueprints' && (
           <BlueprintsView
-            selectedBlueprintId={selectedBlueprintId}
-            stageIndex={stageIndex}
-            onSelectBlueprint={(id, idx = 0) => {
-              setSelectedBlueprintId(id);
-              setStageIndex(idx);
-            }}
-            onSelectStage={setStageIndex}
+            selectedBlueprintId={route.blueprintId}
+            stageIndex={route.stageIndex}
+            onSelectBlueprint={(id, idx = 0) =>
+              setRoute((prev) => ({
+                ...prev,
+                blueprintId: id,
+                stageIndex: clampStage(id, idx),
+              }))
+            }
+            onSelectStage={(idx) =>
+              setRoute((prev) => ({
+                ...prev,
+                stageIndex: clampStage(prev.blueprintId, idx),
+              }))
+            }
             onJumpToLesson={handleJumpToLesson}
-            onSelectDrill={(drillId) => {
-              setActiveTab('practice');
-              setSelectedDrillId(drillId);
-            }}
+            onSelectDrill={(drillId) =>
+              setRoute((prev) => ({ ...prev, tab: 'practice', drillId }))
+            }
+            onAskAI={handleAskAI}
           />
         )}
 
-        {activeTab === 'cheatsheets' && (
+        {route.tab === 'cheatsheets' && (
           <CheatsheetsView
-            selectedCheatsheetId={selectedCheatsheetId}
-            onSelectCheatsheet={setSelectedCheatsheetId}
+            selectedCheatsheetId={route.cheatsheetId}
+            onSelectCheatsheet={(id) => setRoute((prev) => ({ ...prev, cheatsheetId: id }))}
             onJumpToLesson={handleJumpToLesson}
+          />
+        )}
+
+        {route.tab === 'ai' && (
+          <AITutorView
+            activeLesson={activeLesson}
+            activeStepIndex={route.stepIndex}
+            queuedPrompt={queuedAiPrompt}
+            onConsumeQueuedPrompt={() => setQueuedAiPrompt(null)}
+            onBackToLesson={() => handleSelectTab('learn')}
           />
         )}
       </div>
@@ -202,116 +379,6 @@ export default function App() {
         onClose={() => setSearchOpen(false)}
         onNavigate={handleNavigate}
       />
-
-      {/* Global AI Chat Button */}
-      {!aiChatOpen && (
-        <button
-          type="button"
-          onClick={() => setAiChatOpen(true)}
-          className="fixed bottom-6 right-6 z-50 w-14 h-14 rounded-full border-[2px] border-[#5B3A9B] bg-[#E9E1F8]/90 shadow-[0_10px_30px_rgba(91,58,155,0.3)] flex items-center justify-center transition-all hover:scale-110 hover:bg-[#E9E1F8] cursor-pointer"
-          aria-label="Open AI assistant"
-        >
-          <Sparkles className="w-7 h-7 text-[#5B3A9B]" />
-        </button>
-      )}
-
-      {/* AI Chat Panel */}
-      {aiChatOpen && (
-        <div
-          className="fixed inset-0 z-50 flex flex-col"
-          role="dialog"
-          aria-modal="true"
-          aria-label="AI Data Engineering Assistant"
-        >
-          <div className="absolute inset-0 bg-[#1F2421]/40 backdrop-blur-sm" onClick={() => setAiChatOpen(false)} />
-          <div className="flex-1 flex flex-col border-l border-[#1F2421] bg-[#FAF8F3] shadow-2xl transform transition-transform duration-300 ease-out">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-[#E2DBD0] bg-[#FFFFFF] shrink-0">
-              <div className="flex items-center gap-2">
-                <div className="w-10 h-10 rounded-xl bg-[#E9E1F8]/40 flex items-center justify-center">
-                  <Bot className="w-5 h-5 text-[#5B3A9B]" />
-                </div>
-                <div className="space-y-0.5">
-                  <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#525954]">
-                    AI Assistant
-                  </div>
-                  <h2 className="font-display text-[16px] font-bold text-[#1F2421]">Ask Anything</h2>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAiChatOpen(false)}
-                className="p-1.5 rounded hover:bg-[#F3EFE6] text-[#525954] cursor-pointer transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              {aiChat.messages.map((m, i) => (
-                <div key={i} className={`flex gap-3 ${m.role === 'user' ? 'flex-row-reverse' : ''}`}>
-                  <div
-                    className={`max-w-[85%] rounded-xl p-3.5 text-[12.5px] leading-relaxed ${
-                      m.role === 'user'
-                        ? 'bg-[#D9EFE0] text-[#1E6B43] ml-auto rounded-tr-none'
-                        : 'bg-[#FFFFFF] text-[#1F2421] rounded-tl-none border border-[#E2DBD0] shadow-sm'
-                    }`}
-                  >
-                    <RichText text={m.content} />
-                  </div>
-                </div>
-              ))}
-              {aiChat.loading && (
-                <div className="flex gap-3">
-                  <div className="h-6 w-16 rounded-full bg-[#F3EFE6] animate-pulse" />
-                </div>
-              )}
-            </div>
-
-            <div className="p-4 border-t border-[#E2DBD0] bg-[#FFFFFF] shrink-0">
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!aiChat.input.trim()) return;
-                  const userMsg: GeminiChatMessage = { role: 'user', content: aiChat.input };
-                  setAiChat((prev) => ({
-                    ...prev,
-                    messages: [...prev.messages, userMsg],
-                    input: '',
-                    loading: true,
-                  }));
-                  geminiChat([...aiChat.messages, userMsg]).then((reply) => {
-                    setAiChat((prev) => ({
-                      ...prev,
-                      messages: [...prev.messages, { role: 'model', content: reply }],
-                      loading: false,
-                    }));
-                  });
-                }}
-                className="flex gap-2"
-              >
-                <input
-                  type="text"
-                  value={aiChat.input}
-                  onChange={(e) => setAiChat((prev) => ({ ...prev, input: e.target.value }))}
-                  placeholder="Ask about Spark, Delta Lake, Unity Catalog, or any diagram…"
-                  className="flex-1 px-3.5 py-2.5 rounded-lg border border-[#E2DBD0] bg-[#FFFFFF] text-[13px] text-[#1F2421] focus:outline-none focus:border-[#5B3A9B] disabled:opacity-60"
-                  disabled={aiChat.loading}
-                />
-                <button
-                  type="submit"
-                  disabled={!aiChat.input.trim() || aiChat.loading}
-                  className="px-4 py-2.5 rounded-lg border-[1.5px] border-[#5B3A9B] bg-[#5B3A9B] text-[#FFFFFF] text-[13px] font-semibold disabled:opacity-60 disabled:cursor-not-allowed hover:bg-[#4a2e80] transition-colors shrink-0"
-                >
-                  <Send className="w-4 h-4" />
-                </button>
-              </form>
-              <p className="pt-2 text-[10px] text-[#525954] font-mono">
-                Powered by Gemini 3.5 Flash Lite &bull; AI explanations are generated&mdash;verify critical details.
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

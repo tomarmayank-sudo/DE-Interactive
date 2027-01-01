@@ -21,6 +21,7 @@ interface PracticeViewProps {
   onSelectDrill: (drillId: string | null) => void;
   onMarkSolved: (drillId: string) => void;
   onJumpToLesson?: (lessonId: string, stepIndex: number) => void;
+  onAskAI?: (prompt: string) => void;
 }
 
 const SECTION_META: { category: PracticeCategory; title: string; subtitle: string; icon: typeof AlertTriangle }[] = [
@@ -118,6 +119,7 @@ export function PracticeView({
   onSelectDrill,
   onMarkSolved,
   onJumpToLesson,
+  onAskAI,
 }: PracticeViewProps) {
   const drill: PracticeDrill | undefined = selectedDrillId
     ? PRACTICE_DRILLS.find((d) => d.id === selectedDrillId)
@@ -133,6 +135,7 @@ export function PracticeView({
     setSelectedOptionId(null);
     setShowHint(false);
     setSpottedNodeId(null);
+    setInspectedNode(null);
     if (drill?.mathFields) {
       const defaults: Record<string, number> = {};
       drill.mathFields.forEach((f) => {
@@ -576,7 +579,9 @@ export function PracticeView({
       {inspectedNode && (
         <NodeInspector
           node={inspectedNode}
+          scene={displayedDiagram}
           onClose={() => setInspectedNode(null)}
+          onSelectNode={(nextNode) => setInspectedNode(nextNode)}
           onJumpToLesson={(lid, sid) => {
             setInspectedNode(null);
             onJumpToLesson?.(lid, sid);
@@ -585,6 +590,7 @@ export function PracticeView({
             setInspectedNode(null);
             onSelectDrill(drillId);
           }}
+          onAskAI={onAskAI}
         />
       )}
     </div>

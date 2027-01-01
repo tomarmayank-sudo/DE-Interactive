@@ -14,7 +14,7 @@ interface ProgressState {
 
 const DEFAULT_STATE: ProgressState = {
   visitedSteps: {
-    'm02-l3': [0],
+    'm01-l1': [0],
   },
   solvedDrills: [],
   trackFilter: 'all',
