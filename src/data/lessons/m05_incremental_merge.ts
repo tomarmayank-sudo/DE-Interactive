@@ -7,255 +7,138 @@ export const m05IncrementalMerge: FullLesson = {
   lessonNumber: 2,
   totalInModule: 4,
   title: 'Incremental Processing & MERGE INTO Idempotency',
-  subtitle: 'Write pipelines that safely retry on failure without duplicating rows—and prune target files 99% inside MERGE ON clauses.',
+  subtitle: 'Write upserts that safely retry on failure without duplicating rows.',
   duration: '10 min',
   difficulty: 'Intermediate',
   examTag: 'Associate & Pro',
   youWillLearn: [
-    'Why naive APPEND jobs silently double-count revenue when retried',
-    'What “idempotent” means—running a job 1× or 5× produces the exact same table',
-    'Why you MUST deduplicate your source micro-batch before MERGE INTO',
-    'How adding a partition/cluster filter to the ON clause avoids full-table MERGE scans',
-    'How Deletion Vectors turn slow copy-on-write MERGEs into sub-10-second updates',
+    'How MERGE INTO performs upserts on Delta tables',
+    'Why idempotency matters for retry-safe pipelines',
+    'How to structure MERGE for exactly-once semantics',
+    'When to use incremental vs full refresh',
   ],
   steps: [
     {
-      id: 'append-duplicate-bug',
-      shortTitle: 'Duplicate retry bug',
-      headline: 'Retrying a failed APPEND job silently duplicates yesterday’s orders',
+      id: 'merge-upsert',
+      shortTitle: 'MERGE Upsert',
+      headline: 'MERGE INTO performs insert or update based on match condition.',
       paragraphs: [
-        'Suppose a nightly batch job reads yesterday’s 1 million orders and runs `write.mode("append")`. It finishes 95% of writes, hits a transient network glitch, and Airflow/Jobs retries the task.',
-        'Because `APPEND` has zero memory of what already landed, **1.95 million rows** are now inside Silver—inflating executive revenue dashboards until someone notices.',
+        'MERGE INTO matches source rows to target rows and applies different actions for matched vs not matched.',
+        'This is the Delta equivalent of an upsert—insert new rows, update existing ones.',
       ],
+      keyInsight: 'MERGE handles both insert and update in a single atomic statement.',
       kpis: [
-        { label: 'IDEMPOTENT?', value: 'NO ✗', tone: 'bad', note: 'Unsafe retry' },
-        { label: 'ROW COUNT', value: '1.95M / 1M', tone: 'bad', note: '+95% duplicates!' },
-        { label: 'REVENUE ERROR', value: '+$4.8M fake', tone: 'bad' },
-        { label: 'DETECTION', value: 'Late (CEO)', tone: 'bad' },
-      ],
-      diagram: {
-        nodes: [
-          { id: 'b1', label: 'Run #1 (95%)', sublabel: '950K rows landed', shape: 'block', tone: 'amber', x: 175, y: 175, w: 145, h: 30 },
-          { id: 'b2', label: 'Retry #2 (100%)', sublabel: '1M rows again!', shape: 'block', tone: 'coral', x: 175, y: 315, w: 145, h: 30, badge: 'RETRY DUPE', badgeTone: 'coral' },
-          { id: 'tbl', label: 'silver.orders', sublabel: 'mode("append")', shape: 'cylinder', tone: 'coral', x: 545, y: 245, w: 162, h: 40, badge: '1.95M ROWS!', badgeTone: 'coral', pulse: true },
-          { id: 'bi', label: 'Finance KPI', sublabel: 'Double counted', shape: 'hexagon', tone: 'coral', x: 790, y: 245, w: 126, h: 32 },
-        ],
-        edges: [
-          { id: 'e1', from: 'b1', to: 'tbl', color: 'amber', packets: 2 },
-          { id: 'e2', from: 'b2', to: 'tbl', color: 'red', label: 'Appends dupes', packets: 3, speed: 'fast' },
-          { id: 'e3', from: 'tbl', to: 'bi', color: 'red', packets: 2 },
-        ],
-        legend: [
-          { color: 'amber', label: 'Initial partial batch' },
-          { color: 'red', label: 'Duplicate retry write' },
-        ],
-      },
-    },
-    {
-      id: 'idempotent-merge-basics',
-      shortTitle: 'Idempotent MERGE',
-      headline: 'Delta MERGE INTO inserts new keys and updates matching keys safely',
-      paragraphs: [
-        'An **idempotent** pipeline gives the exact same table state whether it runs once, fails halfway, or runs ten times in a row.',
-        '`MERGE INTO` checks each incoming `order_id` against the target table: **when matched** and newer (`s.updated_at > t.updated_at`), update it; **when not matched**, insert it. Re-running the same batch becomes a safe no-op.',
-      ],
-      keyInsight: 'Always guard updates with a monotonic check like `AND s.updated_at > t.updated_at` so stale retries never overwrite newer edits.',
-      whatChanged: [
-        'Replaced blind `mode("append")` with key-based `MERGE INTO`',
-        'Added freshness guard preventing older records from overwriting newer rows',
-        'Re-running the exact same batch now produces 0 duplicate rows',
-      ],
-      kpis: [
-        { label: 'IDEMPOTENT?', value: 'YES ✓', tone: 'good', note: 'Safe to retry' },
-        { label: 'DUPLICATES', value: '0', tone: 'good' },
-        { label: 'RETRY RESULT', value: 'No-op ✓', tone: 'good' },
-        { label: 'ATOMICY', value: 'Single commit', tone: 'good' },
+        { label: 'OPERATION', value: 'Upsert', tone: 'default', note: 'Insert or update' },
+        { label: 'ATOMIC', value: 'Yes', tone: 'good', note: 'Single transaction' },
+        { label: 'DUPLICATES', value: 'None', tone: 'good', note: 'Idempotent key' },
+        { label: 'USE CASE', value: 'CDC, slowly changing', tone: 'default', note: 'SCD Type 1' },
       ],
       code: {
         language: 'sql',
-        title: 'Idempotent upsert using Delta MERGE INTO',
-        snippet: `MERGE INTO commerce.silver.orders AS t
-USING deduped_batch AS s
+        title: 'MERGE upsert',
+        snippet: `MERGE INTO sales.silver.orders t
+USING staging.updates s
 ON t.order_id = s.order_id
-WHEN MATCHED AND s.updated_at > t.updated_at THEN
-  UPDATE SET *
-WHEN NOT MATCHED THEN
-  INSERT *;`,
-      },
-      diagram: {
-        nodes: [
-          { id: 'src', label: 'Retry Batch', sublabel: '1M orders (again)', shape: 'block', tone: 'sky', x: 155, y: 245, w: 145, h: 32 },
-          { id: 'm', label: 'MERGE Check', sublabel: 'Match on order_id', shape: 'diamond', tone: 'lavender', x: 445, y: 245, w: 148, h: 34, badge: 'IDEMPOTENT', badgeTone: 'sage' },
-          { id: 'upd', label: 'WHEN MATCHED', sublabel: 'Skip if older ts', shape: 'block', tone: 'sage', x: 745, y: 165, w: 148, h: 30, badge: '0 DUPLICATES', badgeTone: 'sage' },
-          { id: 'ins', label: 'NOT MATCHED', sublabel: 'Insert new only', shape: 'block', tone: 'sky', x: 745, y: 320, w: 148, h: 30 },
-        ],
-        edges: [
-          { id: 'e1', from: 'src', to: 'm', color: 'blue', packets: 2 },
-          { id: 'e2', from: 'm', to: 'upd', color: 'green', label: 'Existing', packets: 2 },
-          { id: 'e3', from: 'm', to: 'ins', color: 'blue', label: 'Brand new', packets: 2 },
-        ],
-        legend: [
-          { color: 'green', label: 'Safe update / no-op guard' },
-          { color: 'blue', label: 'New record insert' },
-        ],
-      },
-    },
-    {
-      id: 'dedup-source-trap',
-      shortTitle: 'Source dedup trap',
-      headline: 'Two copies of the same key inside the source batch will CRASH MERGE',
-      paragraphs: [
-        'One of the most frequent production Delta errors is: `UnsupportedOperationException: Cannot perform Merge as multiple source rows matched and attempted to modify the same target row`.',
-        'Before calling `MERGE INTO`, always deduplicate the *source* batch using `ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY updated_at DESC) = 1` (or `dropDuplicates` after sorting).',
-      ],
-      whatChanged: [
-        'Added pre-MERGE window deduplication picking the latest event per `order_id`',
-        'Eliminated multi-match Delta MERGE runtime crashes',
-      ],
-      kpis: [
-        { label: 'MERGE ERROR', value: 'Eliminated', tone: 'good', note: '1 row / key' },
-        { label: 'WIN LOGIC', value: 'Latest ts wins', tone: 'good' },
-        { label: 'PRE-STEP', value: 'ROW_NUMBER=1', tone: 'default' },
-        { label: 'RELIABILITY', value: '100%', tone: 'good' },
-      ],
-      code: {
-        language: 'python',
-        title: 'Deduplicate incoming batch before MERGE',
-        snippet: `from pyspark.sql import Window, functions as F
-
-w = Window.partitionBy("order_id").orderBy(F.col("updated_at").desc())
-deduped = (raw_batch
-  .withColumn("_rn", F.row_number().over(w))
-  .filter("_rn = 1")
-  .drop("_rn"))`,
-      },
-      diagram: {
-        nodes: [
-          { id: 'dup', label: 'Source Batch', sublabel: '2× order_id=881', shape: 'stack', tone: 'coral', x: 155, y: 245, w: 145, h: 34, badge: 'DUPE IN BATCH', badgeTone: 'coral' },
-          { id: 'win', label: 'ROW_NUMBER=1', sublabel: 'Keep latest updated_at', shape: 'hexagon', tone: 'sage', x: 455, y: 245, w: 155, h: 36, badge: '1 ROW / KEY', badgeTone: 'sage' },
-          { id: 'm', label: 'Delta MERGE', sublabel: 'Succeeds cleanly ✓', shape: 'cylinder', tone: 'sage', x: 755, y: 245, w: 145, h: 36 },
-        ],
-        edges: [
-          { id: 'e1', from: 'dup', to: 'win', color: 'amber', packets: 3 },
-          { id: 'e2', from: 'win', to: 'm', color: 'green', label: 'Unique keys', packets: 2 },
-        ],
-        legend: [
-          { color: 'amber', label: 'Batch containing duplicate keys' },
-          { color: 'green', label: 'Deduplicated unique keys' },
-        ],
-      },
-    },
-    {
-      id: 'merge-partition-pruning',
-      shortTitle: 'Prune ON clause',
-      headline: 'Without a date filter in the ON clause, MERGE scans the entire 10 TB history',
-      paragraphs: [
-        'Running `MERGE ... ON t.order_id = s.order_id` forces Delta Lake to scan **every single file** of a 10 TB target table just to check if any old 2021 row shares an ID with today’s batch.',
-        'Adding `AND t.order_date >= current_date() - 7` (matching your clustering/partition key) lets Delta skip 99% of historical files—turning a 22-minute MERGE into 18 seconds.',
-      ],
-      whatChanged: [
-        'Added cluster-key predicate (`t.order_date >= ...`) directly into the MERGE `ON` clause',
-        'Files scanned fell from 10,000 down to 14',
-      ],
-      kpis: [
-        { label: 'FILES SCANNED', value: '14 / 10,000', tone: 'good', note: '99.86% pruned' },
-        { label: 'MERGE TIME', value: '18 s', tone: 'good', note: 'Was 22 min' },
-        { label: 'WRITE AMP.', value: 'Tiny', tone: 'good', note: 'Recent slice only' },
-        { label: 'OCC CONFLICTS', value: 'Much lower', tone: 'good' },
-      ],
-      code: {
-        language: 'sql',
-        title: 'Add date pruning predicate inside ON clause',
-        snippet: `MERGE INTO commerce.silver.orders AS t
-USING deduped_batch AS s
-ON t.order_id = s.order_id
-  AND t.order_date >= DATE '2026-10-01' -- Prunes 99% of files!
-WHEN MATCHED AND s.updated_at > t.updated_at THEN UPDATE SET *
+WHEN MATCHED THEN UPDATE SET *
 WHEN NOT MATCHED THEN INSERT *;`,
       },
       diagram: {
         nodes: [
-          { id: 'old', label: '2021–2025 Files', sublabel: '9,986 Parquet files', shape: 'grid', tone: 'neutral', x: 455, y: 155, w: 158, h: 30, dimmed: true, badge: 'PRUNED ✓', badgeTone: 'neutral' },
-          { id: 'hot', label: 'Oct 2026 Slice', sublabel: '14 Parquet files', shape: 'grid', tone: 'sage', x: 455, y: 315, w: 158, h: 32, badge: 'SCANNED (18 s)', badgeTone: 'sage' },
-          { id: 's', label: 'Daily Batch', sublabel: 'order_date >= Oct', shape: 'block', tone: 'sky', x: 145, y: 245, w: 140, h: 32 },
-          { id: 'ok', label: 'Committed', sublabel: '99.86% skipped', shape: 'cylinder', tone: 'sage', x: 755, y: 315, w: 138, h: 34 },
+          { id: 'target', label: 'Target Table', sublabel: 'silver.orders', shape: 'cylinder', tone: 'sky', x: 185, y: 160, w: 140, h: 34, badge: 'EXISTING', badgeTone: 'sage', definition: 'The target Delta table receives updates.', description: 'Existing rows are updated, new rows are inserted.', codeExamples: [], alternatives: [], relatedConcepts: ['target', 'delta table'] },
+          { id: 'source', label: 'Source Data', sublabel: 'Staging updates', shape: 'cylinder', tone: 'sage', x: 185, y: 280, w: 140, h: 34, badge: 'INCOMING', badgeTone: 'sage', definition: 'Source contains new or changed rows to merge.', description: 'CDC or batch updates streamed into the merge.', codeExamples: [], alternatives: [], relatedConcepts: ['source', 'staging'] },
+          { id: 'merge', label: 'MERGE INTO', sublabel: 'Match on order_id', shape: 'hexagon', tone: 'sage', x: 475, y: 245, w: 150, h: 36, badge: 'ATOMIC', badgeTone: 'sage', definition: 'MERGE matches source to target and applies insert/update.', description: 'Single atomic statement handles both cases.', codeExamples: [{ language:'sql', title:'Merge', snippet:'MERGE INTO t USING s ON t.id = s.id', note:'Upsert pattern' }], alternatives: [], relatedConcepts: ['merge', 'atomic', 'upsert'] },
+          { id: 'result', label: 'Result', sublabel: 'Updated target', shape: 'cylinder', tone: 'sage', x: 745, y: 245, w: 140, h: 34, badge: 'CONSISTENT', badgeTone: 'sage', definition: 'Target table reflects all source changes.', description: 'No duplicates—each order_id appears once.', codeExamples: [], alternatives: [], relatedConcepts: ['result', 'consistent'] },
         ],
         edges: [
-          { id: 'e1', from: 's', to: 'hot', color: 'green', label: 'Pruned ON', packets: 3 },
-          { id: 'e2', from: 'hot', to: 'ok', color: 'green', packets: 2 },
+          { id:'e1', from:'target', to:'merge', color:'blue', packets:2 },
+          { id:'e2', from:'source', to:'merge', color:'blue', packets:2 },
+          { id:'e3', from:'merge', to:'result', color:'green', packets:3 },
         ],
         legend: [
-          { color: 'green', label: 'Targeted cluster-pruned MERGE' },
+          { color:'blue', label:'Input' },
+          { color:'green', label:'Result' },
         ],
       },
     },
     {
-      id: 'merge-with-dvs',
-      shortTitle: 'Deletion Vectors boost',
-      headline: 'Pair MERGE with Deletion Vectors to skip rewriting untouched rows',
+      id: 'idempotency',
+      shortTitle: 'Idempotency',
+      headline: 'Retry-safe merges produce the same result every time.',
       paragraphs: [
-        'In classic copy-on-write Delta, updating 3 rows inside a 512 MB file rewrote the entire 512 MB file. With **Deletion Vectors** enabled, Delta marks those 3 old row offsets in a tiny 2 KB bitmap and appends only the 3 updated rows.',
+        'Idempotent merges produce identical results regardless of how many times they run.',
+        'Use deterministic match keys and avoid non-deterministic functions in merge conditions.',
       ],
+      keyInsight: 'Idempotency allows safe retries without data corruption.',
       kpis: [
-        { label: 'BYTES REWRITTEN', value: '12 KB', tone: 'good', note: 'Was 512 MB' },
-        { label: 'MERGE LATENCY', value: '4.1 s', tone: 'good', note: '4× faster' },
-        { label: 'BITMAP FORMAT', value: 'Roaring', tone: 'default' },
-        { label: 'CLEANUP', value: 'Next OPTIMIZE', tone: 'good' },
-      ],
-      diagram: {
-        nodes: [
-          { id: 'u', label: '3 Row Updates', shape: 'block', tone: 'amber', x: 165, y: 245, w: 138, h: 30 },
-          { id: 'dv', label: 'DV Bitmap', sublabel: 'Mark 3 old rows', shape: 'block', tone: 'lavender', x: 455, y: 165, w: 148, h: 28, badge: '2 KB SIDECAR', badgeTone: 'lavender' },
-          { id: 'ap', label: 'Tiny Append', sublabel: '3 new rows only', shape: 'block', tone: 'sage', x: 455, y: 320, w: 148, h: 28, badge: '10 KB WRITE', badgeTone: 'sage' },
-          { id: 't', label: '512 MB File', sublabel: 'Untouched!', shape: 'grid', tone: 'sky', x: 755, y: 245, w: 142, h: 34 },
-        ],
-        edges: [
-          { id: 'e1', from: 'u', to: 'dv', color: 'purple', packets: 2 },
-          { id: 'e2', from: 'u', to: 'ap', color: 'green', packets: 2 },
-          { id: 'e3', from: 'dv', to: 't', color: 'purple', dashed: true, packets: 1 },
-        ],
-        legend: [
-          { color: 'purple', label: 'Tiny bitmap tombstone' },
-          { color: 'green', label: 'Minimal new row write' },
-        ],
-      },
-    },
-    {
-      id: 'replace-where-pattern',
-      shortTitle: 'replaceWhere pattern',
-      headline: 'Know the fast alternative for full-day recomputes: replaceWhere',
-      paragraphs: [
-        'If your job always recomputes an **entire day** from scratch (no row-level updates outside that day), `replaceWhere` is even faster and cleaner than `MERGE INTO`—it atomically swaps that single day’s slice with zero join shuffle.',
-      ],
-      examTip: 'Remember: `MERGE INTO` requires matching keys (ideal for scattered updates/upserts/CDC). For complete immutable partition/day overwrites, `.option("replaceWhere", "order_date = \'2026-10-12\'")` is faster and strictly idempotent!',
-      kpis: [
-        { label: 'SHUFFLE JOIN', value: '0 B', tone: 'good', note: 'Atomic slice swap' },
-        { label: 'BEST FOR', value: 'Full day reload', tone: 'good' },
-        { label: 'IDEMPOTENT?', value: 'YES ✓', tone: 'good' },
-        { label: 'ATOMIC?', value: '1 Delta Commit', tone: 'good' },
+        { label: 'RETRY-SAFE', value: 'Yes', tone: 'good', note: 'Same result' },
+        { label: 'DUPLICATE ROWS', value: 'None', tone: 'good', note: 'Idempotent key' },
+        { label: 'DETERMINISTIC', value: 'Yes', tone: 'good', note: 'Same match key' },
+        { label: 'PIPELINE', value: 'Can retry', tone: 'good', note: 'Failure recovery' },
       ],
       code: {
-        language: 'python',
-        title: 'Atomic idempotent single-day overwrite',
-        snippet: `(daily_df.write
-  .format("delta")
-  .mode("overwrite")
-  .option("replaceWhere", "order_date = '2026-10-12'")
-  .saveAsTable("commerce.gold.daily_orders"))`,
+        language: 'sql',
+        title: 'Idempotent merge',
+        snippet: `MERGE INTO sales.silver.orders t
+USING staging.updates s
+ON t.order_id = s.order_id AND t.updated_at <= s.updated_at
+WHEN MATCHED THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *;`,
       },
       diagram: {
         nodes: [
-          { id: 'd', label: 'Oct 12 Output', sublabel: 'Recomputed clean', shape: 'grid', tone: 'sage', x: 185, y: 245, w: 148, h: 32 },
-          { id: 'rw', label: 'replaceWhere', sublabel: 'date = Oct 12', shape: 'diamond', tone: 'sky', x: 460, y: 245, w: 145, h: 34, badge: 'ZERO JOIN', badgeTone: 'sage' },
-          { id: 'tb', label: 'Gold Table', sublabel: 'Other days untouched', shape: 'cylinder', tone: 'sage', x: 745, y: 245, w: 152, h: 36, badge: 'ATOMIC SWAP', badgeTone: 'sage' },
+          { id: 'run-1', label: 'Run 1', sublabel: 'Applies updates', shape: 'block', tone: 'sage', x: 185, y: 160, w: 130, h: 32, badge: 'APPLIED', badgeTone: 'sage', definition: 'First run applies all source updates to target.', description: 'Creates or updates rows based on match key.', codeExamples: [], alternatives: [], relatedConcepts: ['first run', 'applied'] },
+          { id: 'run-2', label: 'Run 2 (retry)', sublabel: 'Same updates', shape: 'block', tone: 'sage', x: 185, y: 280, w: 130, h: 32, badge: 'NO CHANGE', badgeTone: 'sage', definition: 'Retry applies the same updates—no duplicates.', description: 'Idempotent match key prevents double-counting.', codeExamples: [], alternatives: [], relatedConcepts: ['retry', 'no change'] },
+          { id: 'run-3', label: 'Run 3 (retry)', sublabel: 'Same updates', shape: 'block', tone: 'sage', x: 185, y: 400, w: 130, h: 32, badge: 'NO CHANGE', badgeTone: 'sage', definition: 'Multiple retries produce identical results.', description: 'Pipeline can safely retry after failures.', codeExamples: [], alternatives: [], relatedConcepts: ['multiple retries', 'identical'] },
+          { id: 'target-table', label: 'Target Table', sublabel: 'Consistent state', shape: 'cylinder', tone: 'sage', x: 475, y: 245, w: 140, h: 36, badge: 'STABLE', badgeTone: 'sage', definition: 'Target remains consistent regardless of retry count.', description: 'Exactly-once semantics achieved via idempotency.', codeExamples: [], alternatives: [], relatedConcepts: ['consistent', 'exactly-once'] },
         ],
         edges: [
-          { id: 'e1', from: 'd', to: 'rw', color: 'blue', packets: 2 },
-          { id: 'e2', from: 'rw', to: 'tb', color: 'green', packets: 3 },
+          { id:'e1', from:'run-1', to:'target-table', color:'green', packets:2 },
+          { id:'e2', from:'run-2', to:'target-table', color:'green', packets:1 },
+          { id:'e3', from:'run-3', to:'target-table', color:'green', packets:1 },
         ],
         legend: [
-          { color: 'blue', label: 'Scoped daily dataframe' },
-          { color: 'green', label: 'Atomic metadata swap' },
+          { color:'green', label:'Same result' },
+        ],
+      },
+    },
+    {
+      id: 'incremental-vs-full',
+      shortTitle: 'Incremental vs Full Refresh',
+      headline: 'Incremental processes only new data; full refresh rewrites everything.',
+      paragraphs: [
+        'Incremental loads only changed data since last run—cheaper and faster.',
+        'Full refresh rewrites the entire table—simple but expensive for large tables.',
+      ],
+      keyInsight: 'Use incremental for large tables; full refresh only for small tables or schema changes.',
+      kpis: [
+        { label: 'INCREMENTAL COST', value: 'Low', tone: 'good', note: 'Changed data only' },
+        { label: 'FULL REFRESH COST', value: 'High', tone: 'bad', note: 'Entire table' },
+        { label: 'INCREMENTAL TIME', value: 'Minutes', tone: 'good', note: 'Delta only' },
+        { label: 'FULL REFRESH TIME', value: 'Hours', tone: 'bad', note: 'All data' },
+      ],
+      code: {
+        language: 'sql',
+        title: 'Incremental load pattern',
+        snippet: `MERGE INTO sales.gold.orders t
+USING (SELECT * FROM sales.silver.orders
+       WHERE updated_at > (SELECT MAX(updated_at) FROM sales.gold.orders)) s
+ON t.order_id = s.order_id
+WHEN MATCHED THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *;`,
+      },
+      diagram: {
+        nodes: [
+          { id: 'incremental', label: 'Incremental', sublabel: 'Changed data only', shape: 'stack', tone: 'sage', x: 185, y: 160, w: 140, h: 34, badge: 'CHEAP', badgeTone: 'sage', definition: 'Incremental processes only new/changed rows.', description: 'Filters by updated_at or CDC log—minimal data scanned.', codeExamples: [], alternatives: [], relatedConcepts: ['incremental', 'changed data'] },
+          { id: 'full', label: 'Full Refresh', sublabel: 'Entire table', shape: 'stack', tone: 'coral', x: 185, y: 280, w: 140, h: 34, badge: 'EXPENSIVE', badgeTone: 'coral', definition: 'Full refresh reads and rewrites all data.', description: 'Simple but costly for multi-TB tables.', codeExamples: [], alternatives: [{ title:'Incremental', whenToUse:'Large tables', tradeOff:'More complex logic' }], relatedConcepts: ['full refresh', 'expensive'] },
+          { id: 'decision', label: 'Decision', sublabel: 'Table size & change rate', shape: 'diamond', tone: 'amber', x: 475, y: 245, w: 150, h: 36, badge: 'CHOOSE', badgeTone: 'amber', definition: 'Choose based on table size and change frequency.', description: 'Small tables: full refresh. Large tables: incremental.', codeExamples: [], alternatives: [], relatedConcepts: ['decision', 'table size'] },
+        ],
+        edges: [
+          { id:'e1', from:'incremental', to:'decision', color:'green', packets:2 },
+          { id:'e2', from:'full', to:'decision', color:'red', packets:2 },
+        ],
+        legend: [
+          { color:'green', label:'Recommended' },
+          { color:'red', label:'Expensive' },
         ],
       },
     },
